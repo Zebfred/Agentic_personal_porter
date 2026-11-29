@@ -105,6 +105,15 @@ def test_concurrent_multitenant_process_journal_and_calendar_isolation(flask_app
         '{"journal_entry": "ok", "log_data": {"day": "' + ("D" * 100) + '"}}',
         '{"journal_entry": {"$ne": ""}, "log_data": {"day": "2026-07-14"}}',
     ],
+    ids=[
+            "malformed-json",
+            "non-dict-json",
+            "null-byte-entry",
+            "wrong-field-types",
+            "oversized-journal-entry",
+            "oversized-day-field",
+            "nosql-operator-injection",
+    ],
 )
 def test_hostile_boundary_inputs_process_journal_no_500(flask_app, raw_body: str) -> None:
     """Hostile payloads to /process_journal return clean 400 responses with zero 500s."""
@@ -116,6 +125,7 @@ def test_hostile_boundary_inputs_process_journal_no_500(flask_app, raw_body: str
 @pytest.mark.parametrize(
     "bad_date",
     ["2026-07-01%00", "'; DROP TABLE events; --", "2026-13-45", "A" * 2048, "٢٠٢٦-٠٧-١٤"],
+    ids=["null-byte-date", "sql-injection-date", "invalid-calendar-date", "oversized-date", "non-ascii-digits"],
 )
 def test_hostile_boundary_inputs_calendar_and_auth_no_500(flask_app, bad_date: str) -> None:
     """Hostile calendar query dates and missing auth return clean 4xx without 500s."""
