@@ -1,10 +1,11 @@
-import os 
+import os
 from unittest.mock import patch
 
 import pytest
 
 from src.app import app
 from src.services.tenant_context import TenantContext
+
 
 @pytest.fixture
 def client():

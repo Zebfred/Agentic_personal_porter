@@ -100,16 +100,16 @@ lint: ## Run code quality checks (codespell, ruff, mypy)
 
 verify-done: ## Run the 3-Step Silas Constitutional Gate (Ruff + Mypy + Unit Pytest + DocDoc Hygiene)
 	@echo "1. Checking DocDoc documentation hygiene..."
-	uv run python scripts/analyze_scripts/verify_doc_hygiene.py
+	uv run --no-sync python scripts/analyze_scripts/verify_doc_hygiene.py
 	@echo "2. Checking Ruff lint & formatting..."
-	uv run ruff check src tests
+	uv run --no-sync ruff check src tests
 	@echo "3. Checking static types (Mypy)..."
-	uv run mypy src
+	uv run --no-sync mypy src
 	@echo "4. Running fast unit test suite..."
 ifeq ($(OS),Windows_NT)
-	@powershell -Command "$$env:PROJECT_ID='test-project'; $$env:DISABLE_CLOUD_LOGGING='true'; uv run pytest tests/unit -v --tb=short"
+	@powershell -Command "$$env:PROJECT_ID='test-project'; $$env:DISABLE_CLOUD_LOGGING='true'; uv run --no-sync pytest tests/unit -v --tb=short"
 else
-	@PROJECT_ID=test-project DISABLE_CLOUD_LOGGING=true uv run pytest tests/unit -v --tb=short
+	@PROJECT_ID=test-project DISABLE_CLOUD_LOGGING=true uv run --no-sync pytest tests/unit -v --tb=short
 endif
 	@echo "=== ALL QUALITY GATES PASSED: TASK DONE ==="
 
