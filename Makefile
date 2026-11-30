@@ -7,11 +7,10 @@ else
 endif
 
 # Variables
-CONDA_ENV = agentic_porter
 IMAGE_NAME = agentic-porter
+DEV_PORT = 5090
 PORT = 6010
 PYTHON = uv run python
-PIP = pip
 
 # Platform detection
 ifeq ($(OS),Windows_NT)
@@ -21,7 +20,7 @@ else
 endif
 
 # Phony targets to prevent conflicts with file names
-.PHONY: help install update run dev build-css docker-build docker-run docker-stop clean test pulse sync-brain ingest-private-brain trace-lineage
+.PHONY: help install install-uv update dev run test lint verify-done test-roster test-silas install-hooks pr-check pr-create pulse trace-lineage sync-brain ingest-private-brain sync-jira jules-dispatch build-css infra-up infra-down docker-build docker-run docker-stop deploy clean
 
 help: ## Show this help message with available commands
 ifeq ($(OS),Windows_NT)
@@ -35,29 +34,29 @@ else
 endif
 
 # --- Environment Management ---
-# NOTE: conda is ONLY used in the `install` target to bootstrap Python 3.12 +
-# Node.js. All runtime commands use `uv run` directly (~0.15s) instead of
-# `conda run -n ... uv run` (~1.85s) to avoid a ~1.7s per-invocation penalty.
-install: ## Create the conda environment and install all dependencies
-	conda create -n $(CONDA_ENV) python=3.12 nodejs -y
-	conda run -n $(CONDA_ENV) uv sync --dev
+install: ## Install Python (uv) and frontend (npm) dependencies
+	uv sync --dev
+	npm install
 
-install-uv: ## Install dependencies using uv package manager
+install-uv: ## Install uv (if missing) and sync project dependencies
 ifeq ($(OS),Windows_NT)
-	@powershell -Command "if (!(Get-Command uv -ErrorAction SilentlyContinue)) { Write-Host 'uv is not installed. Installing uv...'; Invoke-RestMethod https://astral.sh/uv/0.6.12/install.ps1 | Invoke-Expression }"
+	@powershell -Command "if (!(Get-Command uv -ErrorAction SilentlyContinue)) { Write-Host 'uv is not installed. Installing uv...'; Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression }"
 	uv sync --dev
+	npm install
 else
-	@command -v uv >/dev/null 2>&1 || { echo "uv is not installed. Installing uv..."; curl -LsSf https://astral.sh/uv/0.6.12/install.sh | sh; source $HOME/.local/bin/env; }
+	@command -v uv >/dev/null 2>&1 || { echo "uv is not installed. Installing uv..."; curl -LsSf https://astral.sh/uv/install.sh | sh; source $$HOME/.local/bin/env; }
 	uv sync --dev
+	npm install
 endif
 
-update: ## Update the conda environment dependencies using uv sync
+update: ## Update Python and frontend dependencies
 	uv sync --dev
+	npm install
 
 # --- Development & Execution ---
 # Run unit and integration tests
 dev: ## Start the backend in development mode (Flask server)
-	@echo "Starting development server on port $(PORT)..."
+	@echo "Starting development server on port $(DEV_PORT)..."
 	$(PYTHON) src/app.py
 
 run: build-css ## Start the backend in production mode (Gunicorn)
@@ -115,15 +114,39 @@ endif
 	@echo "=== ALL QUALITY GATES PASSED: TASK DONE ==="
 
 test-roster: ## Run verification gates across all 8 Google Jules roster personas
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "$$env:PROJECT_ID='test-project'; $$env:DISABLE_CLOUD_LOGGING='true'; $(PYTHON) scripts/porter_cli_agents.py verify roster"
+else
 	PROJECT_ID=test-project DISABLE_CLOUD_LOGGING=true $(PYTHON) scripts/porter_cli_agents.py verify roster
+endif
 
 test-silas: ## Run the full Silas verification gate via porter_cli_agents
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "$$env:PROJECT_ID='test-project'; $$env:DISABLE_CLOUD_LOGGING='true'; $(PYTHON) scripts/porter_cli_agents.py verify silas"
+else
 	PROJECT_ID=test-project DISABLE_CLOUD_LOGGING=true $(PYTHON) scripts/porter_cli_agents.py verify silas
+endif
 
 install-hooks: ## Activate standardized Git hooks (.githooks/pre-commit & pre-push)
 	uv run --no-project python scripts/git_hooks_runner.py install
 
 pr-check: ## Verify 3-Tier branch protection and <= 35-file Stacked PR limit against BASE (default: main)
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "\
+		$$base = if ('$(BASE)' -ne '') { '$(BASE)' } elseif ($$env:BASE) { $$env:BASE } else { 'main' }; \
+		$$branch = (git rev-parse --abbrev-ref HEAD).Trim(); \
+		if ($$branch -eq 'main' -or $$branch -eq 'master') { \
+			Write-Error \"Error: Cannot open a PR directly from '$$branch' (3-Tier Git Flow).\"; exit 1; \
+		} \
+		$$files = @(git diff --name-only \"origin/$$base...HEAD\"); \
+		$$count = $$files.Count; \
+		Write-Host \"Branch '$$branch' vs 'origin/$$base': $$count changed file(s) (limit: <= 35)\"; \
+		if ($$count -gt 35) { \
+			Write-Error \"Error: $$count files modified (> 35). Split into a Stacked PR chain.\"; exit 1; \
+		} \
+		Write-Host \"PR size check passed ($$count <= 35 files).\" \
+	"
+else
 	@base="$${BASE:-main}"; \
 	branch=$$(git rev-parse --abbrev-ref HEAD); \
 	if [ "$$branch" = "main" ] || [ "$$branch" = "master" ]; then \
@@ -135,8 +158,23 @@ pr-check: ## Verify 3-Tier branch protection and <= 35-file Stacked PR limit aga
 		echo "❌ Error: $$count files modified (> 35). Split into a Stacked PR chain."; exit 1; \
 	fi; \
 	echo "✅ PR size check passed ($$count <= 35 files)."
+endif
 
 pr-create: pr-check ## Push current topic branch and create/view a GitHub PR targeting BASE (default: main)
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "\
+		$$base = if ('$(BASE)' -ne '') { '$(BASE)' } elseif ($$env:BASE) { $$env:BASE } else { 'main' }; \
+		$$branch = (git rev-parse --abbrev-ref HEAD).Trim(); \
+		git push -u origin $$branch; \
+		gh pr view $$branch 2>$$null 1>$$null; \
+		if ($$LASTEXITCODE -eq 0) { \
+			Write-Host \"Open PR already exists for '$$branch':\"; \
+			gh pr view $$branch --json url,title,number; \
+		} else { \
+			gh pr create --base $$base --head $$branch --fill; \
+		} \
+	"
+else
 	@base="$${BASE:-main}"; \
 	branch=$$(git rev-parse --abbrev-ref HEAD); \
 	git push -u origin "$$branch"; \
@@ -146,6 +184,7 @@ pr-create: pr-check ## Push current topic branch and create/view a GitHub PR tar
 	else \
 		gh pr create --base "$$base" --head "$$branch" --fill; \
 	fi
+endif
 
 pulse: ## Execute the local system health diagnostic
 ifeq ($(OS),Windows_NT)
@@ -187,10 +226,18 @@ else
 endif
 
 sync-jira: ## Synchronize active Spec-Kit feature tasks with Atlassian Jira (use DRY_RUN=false for live push)
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "$$env:PYTHONPATH='.'; $(PYTHON) -m src.orchestrators.speckit_jira_bridge $(if $(filter false,$(DRY_RUN)),--push,--dry-run)"
+else
 	PYTHONPATH=. $(PYTHON) -m src.orchestrators.speckit_jira_bridge $(if $(filter false,$(DRY_RUN)),--push,--dry-run)
+endif
 
 jules-dispatch: ## Format or dispatch a Spec-Kit/Jira task to Google Jules (e.g. make jules-dispatch TASK=T001)
+ifeq ($(OS),Windows_NT)
+	@powershell -Command "$$env:PYTHONPATH='.'; $(PYTHON) -m src.orchestrators.speckit_jira_bridge --dispatch-task $(or $(TASK),T001) $(if $(filter true,$(EXECUTE)),--execute-jules,--dry-run)"
+else
 	PYTHONPATH=. $(PYTHON) -m src.orchestrators.speckit_jira_bridge --dispatch-task $(or $(TASK),T001) $(if $(filter true,$(EXECUTE)),--execute-jules,--dry-run)
+endif
 
 
 # --- Frontend Assets ---
@@ -199,6 +246,12 @@ build-css: ## Build and minify Tailwind CSS assets
 	npm run build:css
 
 # --- Docker Operations ---
+infra-up: ## Start local stateful dependencies (Redis + MongoDB) via Docker Compose
+	docker compose up -d redis mongo
+
+infra-down: ## Stop local Docker Compose services
+	docker compose down
+
 docker-build: ## Build the production Docker image
 	@echo "Building Docker image: $(IMAGE_NAME)..."
 	docker build -t $(IMAGE_NAME) .

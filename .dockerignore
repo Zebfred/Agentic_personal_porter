@@ -36,9 +36,14 @@ htmlcov/
 *.md
 !README.md
 
-# Environment
+# Environment & local-only workspaces
 .env
 .env.local
+.auth/
+.legacy_hr/
+.logs/
+scratch/
+node_modules/
 
 # Build artifacts
 dist/

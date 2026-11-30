@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: rag-service
+    command: ["uvicorn", "rag_system.rag_service:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "8000:8000"
     environment:
@@ -13,8 +14,6 @@ services:
     volumes:
       # Mount data directory for persistent vector store
       - ./data:/app/data
-      # Mount .env file if it exists
-      - ./.env:/app/.env:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -22,6 +21,31 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
+    profiles:
+      - full
+    networks:
+      - rag-network
+
+  porter-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: porter-api
+    ports:
+      - "6010:6010"
+    env_file:
+      - .auth/.env
+    volumes:
+      - ./.auth:/app/.auth:ro
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - full
     networks:
       - rag-network
 
@@ -56,9 +80,13 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      mongo:
+        condition: service_healthy
     restart: unless-stopped
     volumes:
       - ./data:/app/data
+    profiles:
+      - full
     networks:
       - rag-network
 
@@ -69,6 +97,12 @@ services:
       - "27017:27017"
     volumes:
       - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
     networks:
       - rag-network

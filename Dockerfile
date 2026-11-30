@@ -19,6 +19,15 @@ COPY pyproject.toml uv.lock ./
 # Install dependencies using uv (creates /app/.venv)
 RUN uv sync --frozen --no-cache --no-install-project --no-dev
 
+# --- Frontend CSS Build Stage ---
+FROM node:22-slim AS frontend-builder
+
+WORKDIR /frontend-build
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./frontend/
+RUN npm run build:css
+
 # --- Production Stage ---
 FROM python:3.12-slim
 
@@ -41,7 +50,9 @@ RUN /app/.venv/bin/python -c "import torch; import onnxruntime"
 
 # Copy application files (ignoring items in .dockerignore)
 COPY src/ ./src/
+COPY rag_system/ ./rag_system/
 COPY frontend/ ./frontend/
+COPY --from=frontend-builder /frontend-build/frontend/css/style.css ./frontend/css/style.css
 COPY data/category_mapping.example.json ./data/
 
 # Create data directory structure for Agent artifacts and logs

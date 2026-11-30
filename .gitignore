@@ -29,6 +29,7 @@ token.json
 credentials.json
 *.json
 !package.json
+!package-lock.json
 !.agents/hooks.json
 !.agents/skill-stack.json
 !.specify/feature.json
