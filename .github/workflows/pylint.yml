@@ -1,14 +1,16 @@
 name: Pylint
 
-# Runs on push to main and OVERHAUL/* branches, and on PRs targeting main.
-# Tests against Python 3.12 — the version used in pp_env (production runtime).
+# Runs on push to main and OVERHAUL/* branches, and on PRs targeting main or feat/*.
+# Tests against Python 3.14 (project supports Python 3.12-3.14).
 on:
   push:
     branches:
       - main
       - 'OVERHAUL/*'
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/*'
 
 jobs:
   pylint:

@@ -41,56 +41,67 @@ Using the `Makefile` command:
 ```bash
 make pulse
 ```
-Or directly running the underlying python script:
+Or directly running the underlying Python script via `uv`:
 ```bash
-python scripts/analyze_scripts/local_pulse_check.py
+uv run python scripts/analyze_scripts/local_pulse_check.py
 ```
 This script will formally verify that your Neo4j database is reachable, Python dependencies are met, and the `.auth` keys are properly positioned. It logs detailed JSON results to the `scripts/analyze_scripts/logs/` directory.
 
 ---
 
-## 3. Running Locally (Development Mode)
+## 3. Running Locally (Hybrid Local Dev Mode)
 
-We manage environments using **Conda** and dependencies via the **`uv`** package manager (defined in `pyproject.toml` and `uv.lock`).
+We manage Python environments exclusively via **`uv`** (`pyproject.toml` + `uv.lock`) and frontend styling via **`npm`** (Tailwind CSS v4), while running stateful local infrastructure (Redis + MongoDB) in Docker.
 
 ### A. Environment & Dependency Installation
-Create the environment and install all packages in dev mode using:
+Install Python and frontend dependencies in one step using:
 ```bash
 make install
 ```
-*(This creates the `agentic_porter` conda environment with Python 3.12/NodeJS, and runs `uv sync --dev` to configure dependencies.)*
+*(Runs `uv sync --dev` to configure `.venv` and `npm install` for Tailwind CSS v4.)*
 
-Alternatively, if you already have the environment and just need to sync packages:
+### B. Start Stateful Infrastructure (Redis & MongoDB)
 ```bash
-conda activate agentic_porter
-uv sync --dev
+make infra-up
+# Equivalent: docker compose up -d redis mongo
 ```
+Stop infrastructure anytime with `make infra-down`.
 
-### B. Start the Backend API
+### C. Start the Backend API (Port `5090`)
 To start the Flask development server:
 ```bash
 make dev
 ```
 Or run directly:
 ```bash
-python src/app.py
+uv run python src/app.py
 ```
 *The Flask development server will spin up on port `5090` (configured for CORS and multi-tenant parsing).*
 
-### C. Start the RAG Service
+### D. Start the RAG Service (Port `8000`, Optional)
 The RAG (Retrieval-Augmented Generation) query system runs as a FastAPI service on port `8000`. Start it locally via:
 ```bash
-uvicorn rag_system.rag_service:app --host 0.0.0.0 --port 8000
+uv run uvicorn rag_system.rag_service:app --host 0.0.0.0 --port 8000
 ```
 
-### D. Start the Frontend UI
-Open `frontend/index.html` via Visual Studio Code's **Live Server** extension (typically runs on `http://localhost:5500` or `http://localhost:3000`). Make sure your origin is allowed in the `.env`'s `CORS_ORIGINS`.
+### E. Build CSS & Start the Frontend UI
+Compile Tailwind CSS v4 assets (`frontend/css/input.css` → `frontend/css/style.css`):
+```bash
+make build-css
+```
+Open `frontend/index.html` via Visual Studio Code's **Live Server** extension (typically runs on `http://localhost:5500` or `http://localhost:3000`). Make sure your origin is allowed in `.auth/.env`'s `CORS_ORIGINS`.
+
+### F. Verify Before Committing
+Run the Silas Definition-of-Done gate (`verify_doc_hygiene.py`, Ruff, Mypy, and fast unit tests):
+```bash
+make verify-done
+```
 
 ---
 
-## 4. Running via Docker (Production Mode)
+## 4. Running via Docker (Production-Parity Verification)
 
-We containerize the Mach 4 production environment using `gunicorn` (for the backend API) and `docker-compose` (for the RAG service).
+We containerize the Mach 4 production environment using `gunicorn` (for the backend API on port `6010`) and `docker compose --profile full` (for the complete multi-service stack).
 
 ### A. Backend API Server (Port `6010`)
 1. **Build the Docker Image:**
@@ -104,12 +115,12 @@ We containerize the Mach 4 production environment using `gunicorn` (for the back
    ```
    *(Or run: `docker run -p 6010:6010 --env-file .auth/.env -v $(pwd)/.auth:/app/.auth -v $(pwd)/data:/app/data -v ~/.config/gcloud:/root/.config/gcloud:ro agentic-porter`)*
 
-### B. RAG Service (Port `8000`)
-To launch the FastAPI query engine container:
+### B. Full Multi-Service Stack (`porter-api` on `6010` + `rag-service` on `8000` + `porter-workers`)
+To launch the full containerized stack alongside Redis and MongoDB:
 ```bash
-docker compose up --build -d
+docker compose --profile full up --build -d
 ```
-The RAG production API will be exposed on `http://localhost:8000`.
+The Porter API will be exposed on `http://localhost:6010` and the RAG FastAPI service on `http://localhost:8000`.
 
 ---
 

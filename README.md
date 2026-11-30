@@ -92,36 +92,48 @@ NEXUS_ADMIN_EMAIL="<your_email@example.com>"
 Ensure your `category_mapping.json` (as shown in `data/category_mapping.example.json`) is also placed in `.auth/`.
 
 ### 2. Environment & Dependencies
-This project targets **Python 3.12–3.14** and uses **`uv`** (`pyproject.toml` + `uv.lock`) exclusively for fast, reproducible virtual environment and dependency management (`.venv`).
+This project targets **Python 3.12–3.14** and uses **`uv`** (`pyproject.toml` + `uv.lock`) exclusively for Python environment management (`.venv`), paired with **`npm`** (Node 22+) for Tailwind CSS v4 asset compilation.
 
 **Option A: Automatic Setup (via Makefile)**
 ```bash
 make install
 ```
+*(Runs `uv sync --dev` and `npm install`.)*
 
-**Option B: Direct `uv` Setup**
+**Option B: Direct Setup**
 ```bash
-uv sync --extra dev
+uv sync --dev
+npm install
 ```
 
 ### 3. Running the Ecosystem
 
-**Recommended: Docker (Production-like, cross-platform)**
+**Recommended: Hybrid Local Dev (Native `uv` + Containerized Stateful Infra)**
+
+This gives you the fastest local feedback loop while isolating Redis and MongoDB inside Docker:
+
+1. **Start stateful dependencies (Redis + MongoDB):**
+   ```bash
+   make infra-up
+   # Stops with: make infra-down
+   ```
+2. **Start the local Flask development server (port `5090`):**
+   ```bash
+   make dev
+   # Or directly: uv run python src/app.py
+   ```
+3. **Frontend & Verification:**
+   Serve `frontend/` via a static file server or VS Code's Live Server extension, rebuild CSS when editing styles with `make build-css`, and run `make verify-done` before committing.
+
+**Full Docker (Production-Parity Verification):**
 ```bash
+# Single backend container on port 6010 (Gunicorn)
 make docker-build
 make docker-run
+
+# Or full multi-service stack (Redis, MongoDB, Porter API on 6010, RAG on 8000, Workers)
+docker compose --profile full up --build -d
 ```
-
-**Development Mode (Local Flask server):**
-
-*Terminal 1 (Backend API):*
-```bash
-make dev
-# Or directly: uv run python src/app.py
-```
-
-*Terminal 2 (Frontend):*
-For local development, serve the frontend via a static file server or VS Code's Live Server extension pointed at `frontend/`.
 
 > **Cross-Platform Development Note:** This project is actively developed on both Windows and Linux. Standardized Git hooks in `.githooks/` (`scripts/git_hooks_runner.py`) and `Makefile` targets run seamlessly across both OS environments. Run `make help` to view all available targets.
 
