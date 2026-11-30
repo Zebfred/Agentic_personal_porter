@@ -115,8 +115,9 @@ class PulseService:
                                 "start_time": r.start_time.isoformat() if r.start_time else None,
                             }
                         )
-            except Exception as ls_err:
-                recent_traces.append({"error": f"Failed to fetch from LangSmith: {ls_err}"})
+            except Exception:
+                logger.error("Failed to fetch from LangSmith", exc_info=True)
+                recent_traces.append({"error": "Failed to fetch from LangSmith"})
 
             # Fetch recent FinOps Traces
             recent_finops_traces = []
@@ -126,8 +127,9 @@ class PulseService:
                 )
                 for doc in cursor:
                     recent_finops_traces.append(doc)
-            except Exception as fe:
-                recent_finops_traces.append({"error": f"Failed to fetch FinOps traces: {fe}"})
+            except Exception:
+                logger.error("Failed to fetch FinOps traces", exc_info=True)
+                recent_finops_traces.append({"error": "Failed to fetch FinOps traces"})
 
             # Agent Health Monitor
             try:
@@ -135,8 +137,9 @@ class PulseService:
 
                 health_manager = AgentHeartbeatManager()
                 agent_health = health_manager.get_all_agent_statuses()
-            except Exception as hm_err:
-                agent_health = {"error": f"Failed to fetch agent health: {hm_err}"}
+            except Exception:
+                logger.error("Failed to fetch agent health", exc_info=True)
+                agent_health = {"error": "Failed to fetch agent health"}
 
             # Calculate Sync Integrity (Simple Boolean for the Dashboard)
             cal_status = cal_sync.get("status", "unknown").lower() if cal_sync else "unknown"
@@ -171,5 +174,5 @@ class PulseService:
             return pulse_data
 
         except Exception as e:
-            logger.error(f"Error compiling system heartbeat: {e}")
-            raise e
+            logger.error(f"Error compiling system heartbeat: {e}", exc_info=True)
+            raise
