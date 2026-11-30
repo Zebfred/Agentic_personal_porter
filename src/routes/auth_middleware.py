@@ -53,7 +53,8 @@ def require_api_key(f):
             return make_response("", 204)
 
         # Read secrets at request time, not import time
-        api_key = os.environ.get("PORTER_ADMIN_KEY", "")
+        admin_key = os.environ.get("PORTER_ADMIN_KEY", "")
+        legacy_api_key = os.environ.get("PORTER_API_KEY", "")
         jwt_secret = os.environ.get("JWT_SECRET", "")
 
         supplied_key = request.headers.get("Authorization")
@@ -62,8 +63,10 @@ def require_api_key(f):
 
         token_str = supplied_key.replace("Bearer ", "")
 
-        # Check if it's the raw API Key (used by background python scripts usually)
-        if api_key and hmac.compare_digest(token_str, api_key):
+        # Check if it's a valid raw API Key (used by background python scripts)
+        if (admin_key and hmac.compare_digest(token_str, admin_key)) or (
+            legacy_api_key and hmac.compare_digest(token_str, legacy_api_key)
+        ):
             request.user_email = "system_script@localhost"
             request.user_username = "system"
             request.user_role = "admin"

@@ -47,17 +47,46 @@ class ChromaExperimentalClient:
         logger.info("Mock: Inserted batch to ChromaDB.")
         return False
 
-    def search_by_pillar(self, query_vector: list[float], pillar_name: str, n_results: int = 5):
+    def search_by_pillar(
+        self,
+        query_vector: list[float],
+        pillar_name: str,
+        n_results: int = 5,
+        user_email: str | None = None,
+    ):
         """
-        Hybrid search utilizing sparse metadata filtering for specific quality pillars.
+        Hybrid search utilizing sparse metadata filtering for specific quality pillars,
+        optionally scoped by tenant user_email.
         """
         if not hasattr(self, "collection"):
             logger.info(f"Mock Chroma search by pillar: {pillar_name}")
             return []
 
+        where_filter: dict
+        if user_email:
+            where_filter = {"$and": [{"pillar": pillar_name}, {"user_email": user_email}]}
+        else:
+            where_filter = {"pillar": pillar_name}
+
         return self.collection.query(
-            query_embeddings=[query_vector], n_results=n_results, where={"pillar": pillar_name}
+            query_embeddings=[query_vector], n_results=n_results, where=where_filter
         )
+
+    def search_vibe(
+        self,
+        query_vector: list[float],
+        n_results: int = 5,
+        user_email: str | None = None,
+    ):
+        """Search conceptual vibe memories, optionally scoped by tenant user_email."""
+        if not hasattr(self, "collection"):
+            logger.info("Mock Chroma vibe search")
+            return {}
+
+        query_kwargs: dict = {"query_embeddings": [query_vector], "n_results": n_results}
+        if user_email:
+            query_kwargs["where"] = {"user_email": user_email}
+        return self.collection.query(**query_kwargs)
 
     def search_by_correlation_id(self, correlation_id: str) -> list:
         """

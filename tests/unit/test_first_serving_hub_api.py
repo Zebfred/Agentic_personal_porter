@@ -21,9 +21,9 @@ def _bind_mongomock(mock_mongo: MagicMock) -> None:
     SovereignMongoStorage._indexes_ensured = False
 
 
-def _auth_header(email: str = "hero@example.com") -> dict[str, str]:
+def _auth_header(email: str = "hero@example.com", role: str = "user") -> dict[str, str]:
     token = jwt.encode(
-        {"email": email, "role": "user", "account_type": "hero"},
+        {"email": email, "role": role, "account_type": "hero"},
         "dummy_test_jwt_secret_key",
         algorithm="HS256",
     )
@@ -121,11 +121,17 @@ def test_us1_classification_queue_and_hub_metrics_delta() -> None:
 
 
 def test_us4_jira_jules_bridge_status_endpoint() -> None:
-    """Verify GET /api/integrations/jira/status returns Spec-Kit tasks and bridge flags."""
+    """Verify GET /api/integrations/jira/status enforces admin RBAC and returns Spec-Kit tasks."""
     client = app.test_client()
+    resp_user = client.get(
+        "/api/integrations/jira/status?feature_dir=specs/003-first-serving-hub-api",
+        headers=_auth_header("hero@example.com", role="user"),
+    )
+    assert resp_user.status_code == 403
+
     resp = client.get(
         "/api/integrations/jira/status?feature_dir=specs/003-first-serving-hub-api",
-        headers=_auth_header("hero@example.com"),
+        headers=_auth_header("hero@example.com", role="admin"),
     )
     assert resp.status_code == 200
     payload = resp.get_json()["data"]

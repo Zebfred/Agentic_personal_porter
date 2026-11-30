@@ -6,6 +6,7 @@ and triggering the daily AI reflection via LangGraph.
 """
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
 from pydantic import ValidationError
@@ -30,6 +31,9 @@ from src.services.tenant_context import (
 
 journal_bp = Blueprint("journal", __name__)
 logger = logging.getLogger("APP_ROUTER")
+_STRICT_MONTH_RE = re.compile(r"^\d{4}-\d{2}$", re.ASCII)
+_STRICT_YEAR_RE = re.compile(r"^\d{4}$", re.ASCII)
+_STRICT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 
 
 def _resolve_journal_tenant(mongo_storage: SovereignMongoStorage) -> TenantContext | None:
@@ -392,7 +396,7 @@ def save_weekly_expectation():
                 neo4j_status = "Success"
         except Exception as neo_e:
             logger.warning(f"Failed to inject weekly expectation to Neo4j: {neo_e}")
-            neo4j_status = f"Neo4j Error: {neo_e}"
+            neo4j_status = "Neo4j sync failed"
 
         # Publish CDC event for async VectorDB embedding (hybrid mode)
         publish_journal_event(
@@ -526,7 +530,10 @@ def get_journal_history():
             return jsonify({"error": "User email context not found"}), 400
         username = tenant.username
 
-        limit = int(request.args.get("limit", 10))
+        try:
+            limit = max(1, min(100, int(request.args.get("limit", 10))))
+        except ValueError:
+            return jsonify({"error": "limit must be an integer between 1 and 100"}), 400
         correlation_id = request.args.get("correlation_id")
 
         history = mongo_storage.get_journal_and_expectation_history(
@@ -557,8 +564,8 @@ def get_historical_logs():
         return "", 204
     try:
         month = request.args.get("month")
-        if not month:
-            return jsonify({"error": "Missing month parameter (format: YYYY-MM)"}), 400
+        if not month or not _STRICT_MONTH_RE.match(month):
+            return jsonify({"error": "Invalid or missing month parameter (format: YYYY-MM)"}), 400
 
         mongo_storage = SovereignMongoStorage()
         tenant = _resolve_journal_tenant(mongo_storage)
@@ -585,8 +592,8 @@ def get_yearly_logs_route():
         return "", 204
     try:
         year = request.args.get("year")
-        if not year:
-            return jsonify({"error": "Missing year parameter (format: YYYY)"}), 400
+        if not year or not _STRICT_YEAR_RE.match(year):
+            return jsonify({"error": "Invalid or missing year parameter (format: YYYY)"}), 400
 
         mongo_storage = SovereignMongoStorage()
         tenant = _resolve_journal_tenant(mongo_storage)
@@ -773,8 +780,10 @@ def edit_journal_event():
                 {"$set": {"pillar": new_pillar, "classification_verified": True}},
             )
 
-            # 2. Append to Knowledge Base (category_mapping.json -> MongoDB)
-            cat_map = mongo.get_hero_artifact("category_mapping.json", "system")
+            # 2. Append to tenant-scoped Knowledge Base (category_mapping.json -> MongoDB)
+            cat_map = mongo.get_hero_artifact("category_mapping.json", tenant.username)
+            if not cat_map:
+                cat_map = mongo.get_hero_artifact("category_mapping.json", "system")
             if cat_map:
                 intent_map = cat_map.get("intent_to_actual_mapping", {})
                 actual_target = intent_map.get(new_pillar)
@@ -790,12 +799,17 @@ def edit_journal_event():
                         actual_target, {}
                     )
                     if "General" in target_bucket:
-                        # Append the raw event title dynamically to train the system
+                        # Append the raw event title dynamically to train the tenant's copy
                         if event_title not in target_bucket["General"]:
                             target_bucket["General"].append(event_title.lower())
-                            mongo.save_hero_artifact("category_mapping.json", cat_map, "system")
+                            mongo.save_hero_artifact(
+                                "category_mapping.json", cat_map, tenant.username
+                            )
                             logger.info(
-                                f"Appended '{event_title}' to {actual_target} General Bucket."
+                                "Appended '%s' to %s General Bucket for tenant=%s.",
+                                event_title,
+                                actual_target,
+                                tenant.username,
                             )
 
             return jsonify(
@@ -821,8 +835,8 @@ def get_journal_review_data():
     """
     try:
         date_str = request.args.get("date")  # e.g. YYYY-MM-DD
-        if not date_str:
-            return jsonify({"error": "Missing date parameter"}), 400
+        if not date_str or not _STRICT_DATE_RE.match(date_str):
+            return jsonify({"error": "Invalid or missing date parameter (format: YYYY-MM-DD)"}), 400
 
         user_email = getattr(request, "user_email", None)
         if not user_email:
@@ -860,7 +874,7 @@ def get_journal_review_data():
         # 2. Fetch Actual Events (Time Chunks from unified_events / event_actuals for the given date)
         observations = []
 
-        query = {"user_id": tenant_ids, "time_slot.start": {"$regex": f"^{date_str}"}}
+        query = {"user_id": tenant_ids, "time_slot.start": {"$regex": f"^{re.escape(date_str)}"}}
 
         unified = list(mongo.db["unified_events"].find(query))
         actuals = list(mongo.db["event_actuals"].find(query))

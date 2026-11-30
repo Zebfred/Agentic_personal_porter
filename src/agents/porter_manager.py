@@ -1,6 +1,7 @@
 """Porter Manager — orchestrates agent routing and conversation flow."""
 
 import os
+import re
 import logging
 from datetime import datetime
 from typing import Optional, TypedDict, Dict, Any
@@ -86,10 +87,14 @@ def setup_node(state: ReflectionState) -> ReflectionState:
     username = state["username"]
     hero_context = get_context(username=username)
 
-    # Fetching Ground Truth Data for the Recon Task
+    # Fetching Ground Truth Data for the Recon Task scoped to tenant
     storage = SovereignMongoStorage()
     mongo_actuals = list(
-        storage.formatted_col.find({"record_type": "Actual"}).sort("start", -1).limit(5)
+        storage.formatted_col.find(
+            {"record_type": "Actual", "$or": [{"user_id": username}, {"username": username}]}
+        )
+        .sort("start", -1)
+        .limit(5)
     )
     return {"actuals_list": mongo_actuals}
 
@@ -122,12 +127,13 @@ def categorizer_node(state: ReflectionState) -> ReflectionState:
         )
         or "No recent actual events found."
     )
-    query = f"1. Analyze the following FRONTEND PAYLOAD quickly submitted by {state['username']}:\n'{state['journal_entry']}'\n\n2. Contextualize it against his last 5 Calendar Events:\n{actuals_str}\n\n3. Identify EXACTLY which of the 9 Hero pillars this combination represents."
+    query = f"1. Analyze the following FRONTEND PAYLOAD quickly submitted by {state['username']}:\n'{state['journal_entry']}'\n\n2. Contextualize it against their last 5 Calendar Events:\n{actuals_str}\n\n3. Identify EXACTLY which of the 9 Hero pillars this combination represents."
 
     @with_llm_retry
     async def run_adk():
+        tenant_user_id = state.get("username") or "Hero"
         session = await runner.session_service.create_session(
-            app_name="porter", user_id="porter_user"
+            app_name="porter", user_id=tenant_user_id
         )
         user_msg = types.Content(role="user", parts=[types.Part(text=query)])
 
@@ -136,7 +142,7 @@ def categorizer_node(state: ReflectionState) -> ReflectionState:
         from src.utils.token_circuit_breaker import TokenLimitExceededError
 
         for response in runner.run(
-            user_id="porter_user", session_id=session.id, new_message=user_msg
+            user_id=tenant_user_id, session_id=session.id, new_message=user_msg
         ):
             # ADK Token Circuit Breaker Logic
             if hasattr(response, "usage_metadata") and response.usage_metadata:
@@ -166,13 +172,13 @@ def categorizer_node(state: ReflectionState) -> ReflectionState:
         logger.error(f"Failed to parse ADK Categorizer response: {e}", exc_info=True)
         data = {
             "Pillar": "Parse Error",
-            "Reason": f"Failed to parse ADK Categorizer response: {str(e)}",
+            "Reason": "Failed to parse ADK Categorizer response.",
             "Confidence_Score": 0,
         }
     if not isinstance(data, dict):
         data = {
             "Pillar": "Parse Error",
-            "Reason": f"Parsed response is not a JSON object (got {type(data).__name__})",
+            "Reason": "Parsed response is not a valid JSON object.",
             "Confidence_Score": 0,
         }
     return {"recon_result": data}
@@ -215,12 +221,13 @@ def curator_node(state: ReflectionState) -> ReflectionState:
     log_data = state.get("log_data") or {}
     inventory_note = log_data.get("inventoryNote", "Gained unforeseen experience.")
 
-    query = f"{state['username']} has declared the recent activity a 'Valuable Detour'.\nHis note: '{inventory_note}'\nEvaluate this new 'acquired skill' against his overall Origin Story.\nExpected output: A concise 2-sentence summary of the new skill appended to the end of the Recon Report under an 'Acquired Inventory' header."
+    query = f"{state['username']} has declared the recent activity a 'Valuable Detour'.\nTheir note: '{inventory_note}'\nEvaluate this new 'acquired skill' against their overall Origin Story.\nExpected output: A concise 2-sentence summary of the new skill appended to the end of the Recon Report under an 'Acquired Inventory' header."
 
     @with_llm_retry
     async def run_adk():
+        tenant_user_id = state.get("username") or "Hero"
         session = await runner.session_service.create_session(
-            app_name="porter", user_id="porter_user"
+            app_name="porter", user_id=tenant_user_id
         )
         user_msg = types.Content(role="user", parts=[types.Part(text=query)])
 
@@ -229,7 +236,7 @@ def curator_node(state: ReflectionState) -> ReflectionState:
         from src.utils.token_circuit_breaker import TokenLimitExceededError
 
         for response in runner.run(
-            user_id="porter_user", session_id=session.id, new_message=user_msg
+            user_id=tenant_user_id, session_id=session.id, new_message=user_msg
         ):
             # ADK Token Circuit Breaker Logic
             if hasattr(response, "usage_metadata") and response.usage_metadata:
@@ -284,8 +291,10 @@ def save_results_node(state: ReflectionState) -> ReflectionState:
     out_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "reflections"
     )
-    os.makedirs(out_dir, exist_ok=True)
-    out_file = os.path.join(out_dir, f"daily_recon_{current_date}.md")
+    safe_user = re.sub(r"[^a-zA-Z0-9_-]", "_", state.get("username") or "hero").strip("_") or "hero"
+    tenant_dir = os.path.join(out_dir, safe_user)
+    os.makedirs(tenant_dir, exist_ok=True)
+    out_file = os.path.join(tenant_dir, f"daily_recon_{current_date}.md")
 
     with open(out_file, "w") as f:
         f.write(f"# Sovereign Agent: Daily Reconnaissance ({current_date})\n\n")

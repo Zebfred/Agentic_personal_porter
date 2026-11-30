@@ -27,8 +27,8 @@ class SovereignContextEngine:
             with self.driver.session() as session:
                 return session.execute_read(self._fetch_context, username)
         except Exception as e:
-            logger.error(f"Error fetching hero snapshot: {e}")
-            return {"error": str(e), "principles": [], "intentions": []}
+            logger.error("Error fetching hero snapshot: %s", e, exc_info=True)
+            return {"error": "Failed to fetch hero snapshot", "principles": [], "intentions": []}
 
     @staticmethod
     def _fetch_context(tx, username):

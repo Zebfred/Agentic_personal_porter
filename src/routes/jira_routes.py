@@ -7,6 +7,9 @@ and return sanitized error responses (`Sentinel` & `Archie` compliance).
 """
 
 import logging
+import os
+import re
+from pathlib import Path
 from typing import Optional
 from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
@@ -20,7 +23,7 @@ from src.orchestrators.speckit_jira_bridge import (
     parse_speckit_tasks_markdown,
     sync_feature_to_jira,
 )
-from src.routes.auth_middleware import require_api_key
+from src.routes.auth_middleware import require_api_key, require_role
 from src.schemas.hub_models import JiraJulesBridgeStatus
 from src.schemas.jira_models import (
     JiraIssueRecord,
@@ -28,15 +31,40 @@ from src.schemas.jira_models import (
     JulesDispatchRequestSchema,
     SpecKitPushRequestSchema,
 )
+from src.services.tenant_context import contains_null_bytes
 from src.utils.path_utils import get_project_root
 
 logger = logging.getLogger("APP_ROUTER")
 
 jira_bp = Blueprint("jira_bp", __name__)
+_SAFE_FEATURE_DIR_RE = re.compile(r"^[a-zA-Z0-9_./-]+$", re.ASCII)
+
+
+def _resolve_bounded_feature_dir(feature_dir_param: Optional[str]) -> Optional[Path]:
+    """Resolve a feature directory strictly within the project root."""
+    if not feature_dir_param:
+        return _resolve_default_feature_dir()
+    if (
+        not isinstance(feature_dir_param, str)
+        or contains_null_bytes(feature_dir_param)
+        or not _SAFE_FEATURE_DIR_RE.match(feature_dir_param)
+        or os.path.isabs(feature_dir_param)
+        or ".." in Path(feature_dir_param).parts
+    ):
+        return None
+    root_str = os.path.realpath(str(get_project_root()))
+    normalized = os.path.normpath(os.path.join(root_str, feature_dir_param))
+    if not (normalized == root_str or normalized.startswith(root_str + os.sep)):
+        return None
+    resolved = Path(os.path.realpath(normalized))
+    if not resolved.is_relative_to(Path(root_str)):
+        return None
+    return resolved
 
 
 @jira_bp.route("/integrations/jira/status", methods=["GET"])
 @require_api_key
+@require_role("admin")
 def get_jira_jules_bridge_status():
     """
     Returns active Spec-Kit tasks (`T001`+), tenant-scoped staged Jira issues,
@@ -44,17 +72,13 @@ def get_jira_jules_bridge_status():
     """
     user_email = getattr(request, "user_email", "anonymous@localhost")
     feature_dir_param = request.args.get("feature_dir")
-    root = get_project_root()
 
     try:
-        if feature_dir_param:
-            f_dir = (root / feature_dir_param).resolve()
-            if not str(f_dir).startswith(str(root.resolve())):
-                return jsonify({"error": "Invalid feature_dir path boundary"}), 400
-        else:
-            f_dir = _resolve_default_feature_dir()
-    except Exception:
-        f_dir = _resolve_default_feature_dir()
+        f_dir = _resolve_bounded_feature_dir(feature_dir_param)
+    except (OSError, ValueError):
+        return jsonify({"error": "Invalid feature_dir path boundary"}), 400
+    if f_dir is None:
+        return jsonify({"error": "Invalid feature_dir path boundary"}), 400
 
     feature_id = f_dir.name
     tasks_path = f_dir / "tasks.md"
@@ -105,6 +129,7 @@ def get_jira_jules_bridge_status():
 
 @jira_bp.route("/integrations/jira/sync", methods=["POST", "OPTIONS"])
 @require_api_key
+@require_role("admin")
 def sync_jira_issues():
     """
     Bi-directional Jira synchronization endpoint:
@@ -191,6 +216,7 @@ def sync_jira_issues():
 
 @jira_bp.route("/integrations/jira/speckit-push", methods=["POST", "OPTIONS"])
 @require_api_key
+@require_role("admin")
 def push_speckit_to_jira():
     """
     Parse `spec.md` and `tasks.md` from the requested feature directory and
@@ -204,9 +230,11 @@ def push_speckit_to_jira():
     except ValidationError as exc:
         return jsonify({"error": "Invalid request payload", "details": exc.errors()}), 400
 
-    root = get_project_root()
-    feature_path = (root / validated.feature_dir).resolve()
-    if not str(feature_path).startswith(str(root.resolve())):
+    try:
+        feature_path = _resolve_bounded_feature_dir(validated.feature_dir)
+    except (OSError, ValueError):
+        return jsonify({"error": "Invalid feature_dir path boundary"}), 400
+    if feature_path is None:
         return jsonify({"error": "Invalid feature_dir path boundary"}), 400
     if not (feature_path / "tasks.md").exists():
         return jsonify({"error": "tasks.md not found in feature_dir"}), 404
@@ -230,6 +258,7 @@ def push_speckit_to_jira():
 
 @jira_bp.route("/integrations/jules/dispatch", methods=["POST", "OPTIONS"])
 @require_api_key
+@require_role("admin")
 def dispatch_jira_to_jules():
     """
     Format a Jira issue (and optional Spec-Kit task) into a self-contained
@@ -249,12 +278,12 @@ def dispatch_jira_to_jules():
     target_paths: list[str] = []
 
     if issue is None:
-        root = get_project_root()
-        f_dir = (
-            (root / validated.feature_dir).resolve()
-            if validated.feature_dir
-            else _resolve_default_feature_dir()
-        )
+        try:
+            f_dir = _resolve_bounded_feature_dir(validated.feature_dir)
+        except (OSError, ValueError):
+            return jsonify({"error": "Invalid feature_dir path boundary"}), 400
+        if f_dir is None:
+            return jsonify({"error": "Invalid feature_dir path boundary"}), 400
         tasks_path = f_dir / "tasks.md"
         matched_task = None
         if tasks_path.exists() and validated.task_id:

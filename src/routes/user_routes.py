@@ -9,6 +9,7 @@ from flask import Blueprint, request, jsonify
 
 from src.database.mongo_storage import SovereignMongoStorage
 from src.routes.auth_middleware import require_api_key
+from src.services.tenant_context import contains_null_bytes
 
 user_bp = Blueprint("user", __name__)
 logger = logging.getLogger("APP_ROUTER")
@@ -56,10 +57,12 @@ def update_username():
     if not user_email:
         return jsonify({"error": "No email associated with token"}), 400
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or contains_null_bytes(data):
+        return jsonify({"error": "Invalid JSON payload"}), 400
     new_username = data.get("username")
 
-    if not new_username or len(new_username.strip()) < 3:
+    if not isinstance(new_username, str) or len(new_username.strip()) < 3:
         return jsonify({"error": "Username must be at least 3 characters"}), 400
 
     try:
@@ -94,7 +97,9 @@ def update_invite_status():
     if not user_email:
         return jsonify({"error": "No email associated with token"}), 400
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or contains_null_bytes(data):
+        return jsonify({"error": "Invalid JSON payload"}), 400
     action = data.get("action")
 
     if action not in ["accept", "decline"]:
@@ -126,7 +131,9 @@ def update_analytics_opt_in():
     if not user_email:
         return jsonify({"error": "No email associated with token"}), 400
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or contains_null_bytes(data):
+        return jsonify({"error": "Invalid JSON payload"}), 400
     opt_in = data.get("opt_in")
 
     if opt_in is None:

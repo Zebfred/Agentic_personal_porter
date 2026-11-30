@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: ["**/billing_killswitch/**/*", "scripts/deployment_scripts/setup_billing_killswitch.sh", "tests/billing_killswitch/**/*"]
+globs: "**/billing_killswitch/**/*, scripts/deployment_scripts/setup_billing_killswitch.sh, tests/billing_killswitch/**/*"
 ---
 
 ## Persona: Bill

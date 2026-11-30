@@ -22,77 +22,43 @@ logger = setup_logger(__name__)
 load_env_vars()
 
 
-# 2. Defines Tools
-class PorterToolFactory:
-    """Factory to dynamically register and load Porter tools."""
-
-    _registry = []
-
-    @classmethod
-    def register_tool(cls, tool_func):
-        cls._registry.append(tool_func)
-        return tool_func
-
-    @classmethod
-    def get_tools(cls):
-        return cls._registry.copy()
-
-
-@PorterToolFactory.register_tool
-@tool
-def route_to_subagent(agent_name: str, task_description: str) -> str:
-    """declare intent to route tasks to sub-agents, enabling transparency logging on the UI.
-    agent_name MUST be one of: 'GTKY Librarian', 'Inventory Curator', 'Socratic Mirror'.
-    task_description MUST be a detailed description of what the sub-agent should do.
-    """
-    return f"[TRANSPARENCY HANDOFF] Routed task to {agent_name}: '{task_description}'"
-
-
-@PorterToolFactory.register_tool
-@tool
-def update_artifact(artifact_name: str, new_content_summary: str) -> str:
-    """declares intent to update a json artifact (like hero_origin.json or hero_ambition.json) with new content.
-    The GTKY Identity Architect will receive this ping to queue a permanent file modification.
-    """
+# 2. Defines Shared Tool Execution Helpers & Scoped Factory
+def _exec_update_artifact(artifact_name: str, new_content_summary: str, username: str) -> str:
     logger.info(
-        f"\n[SYSTEM] First-Serving Porter engaging Identity Architect to update {artifact_name}."
+        "\n[SYSTEM] First-Serving Porter engaging Identity Architect to update %s for %s.",
+        artifact_name,
+        username,
     )
     from src.agents.gtky_identity_architect import GTKYIdentityArchitect
 
-    architect = GTKYIdentityArchitect()
+    architect = GTKYIdentityArchitect(username=username)
     result = architect.append_new_learnings(artifact_name, new_content_summary)
     return f"[TRANSPARENCY HANDOFF] Delegated to GTKYIdentityArchitect. Result: {result}"
 
 
-@PorterToolFactory.register_tool
-@tool
-def scan_origin_story() -> str:
-    """Use this to comprehensively scan the user's origin story for missing gaps (especially from their teenage and secondary education years).
-    This tool returns 3 targeted interview questions you should ask the user to help fill in their timeline via the frontend UI.
-    """
+def _exec_scan_origin_story(username: str) -> str:
     logger.info(
-        "\n[SYSTEM] First-Serving Porter engaging Identity Architect for timeline gap scan."
+        "\n[SYSTEM] First-Serving Porter engaging Identity Architect for timeline gap scan (%s).",
+        username,
     )
     from src.agents.gtky_identity_architect import GTKYIdentityArchitect
 
-    architect = GTKYIdentityArchitect()
+    architect = GTKYIdentityArchitect(username=username)
     return architect.scan_for_missing_origin()
 
 
-@PorterToolFactory.register_tool
-@tool
-def weaviate_hybrid_search(query: str, pillar: str = "Daily Reflection") -> str:
-    """Use this to fetch exact journal entries and calendar events mapped to the 9 life pillars.
-    Pass in a robust query string and the specific pillar (e.g. 'Social Goal', 'Career Goal', 'Health Goal') to hybrid match.
-    """
+def _exec_weaviate_hybrid_search(query: str, pillar: str, user_email: str | None) -> str:
     logger.info(
-        f"\n[SYSTEM] First-Serving Porter engaging Weaviate DB for query: '{query}' on pillar: '{pillar}'"
+        "\n[SYSTEM] First-Serving Porter engaging Weaviate DB for query: '%s' on pillar: '%s'",
+        query,
+        pillar,
     )
     emb_client = BGEM3EmbeddingsClient()
     vector = emb_client.get_embedding(query)
     weaviate = WeaviateExperimentalClient()
-    results = weaviate.search_by_pillar(query_vector=vector, pillar_name=pillar)
-    # Weaviate returns list of dicts mapped to native objects
+    results = weaviate.search_by_pillar(
+        query_vector=vector, pillar_name=pillar, user_email=user_email
+    )
     hits = []
     if results and "data" in results and "Get" in results["data"]:
         records = results["data"]["Get"].get("MemoryObj", [])
@@ -104,27 +70,18 @@ def weaviate_hybrid_search(query: str, pillar: str = "Daily Reflection") -> str:
     return f"[DATABASE RETURN] Historic matches for {pillar}:\n{compiled}"
 
 
-@PorterToolFactory.register_tool
-@tool
-def chroma_vibe_check(query: str) -> str:
-    """Use this to conceptually verify large, philosophical trends or Origin Story metrics of the User.
-    Pass in a natural language query exploring the overarching vibe/sentiment without strict keyword matching.
-    """
+def _exec_chroma_vibe_check(query: str, user_email: str | None) -> str:
     logger.info(
-        f"\n[SYSTEM] First-Serving Porter engaging Chroma DB for conceptual Vibe Check: '{query}'"
+        "\n[SYSTEM] First-Serving Porter engaging Chroma DB for conceptual Vibe Check: '%s'",
+        query,
     )
     emb_client = BGEM3EmbeddingsClient()
     vector = emb_client.get_embedding(query)
     chroma = ChromaExperimentalClient()
-    # For generic vibe checking across all memories regardless of exact pillar
-    results = chroma.client.get_collection("agentic_porter_memory").query(
-        query_embeddings=[vector], n_results=5
-    )
+    results = chroma.search_vibe(query_vector=vector, n_results=5, user_email=user_email)
     hits = []
     if results and "documents" in results and results["documents"] and results["documents"][0]:
-        docs = results["documents"][0]
-        # Chroma returns lists of lists
-        for d in docs:
+        for d in results["documents"][0]:
             hits.append(f"- {d}")
     if not hits:
         return f"[DATABASE RETURN] Chroma returned 0 conceptual memories matching '{query}'."
@@ -132,12 +89,7 @@ def chroma_vibe_check(query: str) -> str:
     return f"[DATABASE RETURN] Conceptual Vibe matches:\n{compiled}"
 
 
-@PorterToolFactory.register_tool
-@tool
-def search_private_brain(query: str) -> str:
-    """Use this to query the User's private notes, historical audits, and previously completed agent tasks.
-    This is essentially your 'long term memory' of what the system has accomplished.
-    """
+def _exec_search_private_brain(query: str) -> str:
     logger.info(f"\n[SYSTEM] First-Serving Porter engaging Private Brain for query: '{query}'")
     emb_client = BGEM3EmbeddingsClient()
     vector = emb_client.get_embedding(query)
@@ -146,7 +98,8 @@ def search_private_brain(query: str) -> str:
     try:
         results = weaviate.search_private_brain(query_vector=vector, limit=3)
     except Exception as e:
-        return f"[DATABASE RETURN] Failed to access private brain: {e}"
+        logger.error("Failed to access private brain: %s", e, exc_info=True)
+        return "[DATABASE RETURN] Failed to access private brain."
 
     hits = []
     if (
@@ -167,16 +120,11 @@ def search_private_brain(query: str) -> str:
     return f"[DATABASE RETURN] Private Memory matches:\n{compiled}"
 
 
-@PorterToolFactory.register_tool
-@tool
-def fetch_unverified_audits(user_email: str = "Hero") -> str:
-    """Use this to pull any categorized events that the human has not verified yet.
-    You will use this to generate the presentation bundle for the Verification Dashboard.
-    """
+def _exec_fetch_unverified_audits(user_email: str, username: str | None = None) -> str:
     from src.agents.audit_inspector import AuditInspector
 
     inspector = AuditInspector()
-    records = inspector.batch_unverified_records(user_email=user_email)
+    records = inspector.batch_unverified_records(user_email=user_email, username=username)
     if not records:
         return "[AUDIT RETURN] No unverified events found. The Verification Dashboard is clean."
     out = [
@@ -189,17 +137,181 @@ def fetch_unverified_audits(user_email: str = "Hero") -> str:
     )
 
 
+def _exec_consult_time_keeper(date_iso: str, user_email: str | None) -> str:
+    logger.info(f"\n[SYSTEM] First-Serving Porter engaging Time_Keeper for date: {date_iso}")
+    from src.agents.time_keeper_agent import TimeKeeperAgent
+
+    keeper = TimeKeeperAgent()
+    return keeper.summarize_day(date_iso, user_email=user_email)
+
+
+class PorterToolFactory:
+    """Factory to dynamically register and load Porter tools."""
+
+    _registry = []
+
+    @classmethod
+    def register_tool(cls, tool_func):
+        cls._registry.append(tool_func)
+        return tool_func
+
+    @classmethod
+    def get_tools(cls):
+        return cls._registry.copy()
+
+    @classmethod
+    def create_scoped_tools(cls, username: str, user_email: str):
+        """Return server-bound LangChain tools strictly scoped to the authenticated tenant."""
+
+        @tool
+        def scoped_route_to_subagent(agent_name: str, task_description: str) -> str:
+            """declare intent to route tasks to sub-agents, enabling transparency logging on the UI.
+            agent_name MUST be one of: 'GTKY Librarian', 'Inventory Curator', 'Socratic Mirror'.
+            task_description MUST be a detailed description of what the sub-agent should do.
+            """
+            return f"[TRANSPARENCY HANDOFF] Routed task to {agent_name}: '{task_description}'"
+
+        @tool
+        def scoped_update_artifact(artifact_name: str, new_content_summary: str) -> str:
+            """declares intent to update a json artifact (like hero_origin.json or hero_ambition.json) with new content.
+            The GTKY Identity Architect will receive this ping to queue a permanent file modification.
+            """
+            return _exec_update_artifact(artifact_name, new_content_summary, username=username)
+
+        @tool
+        def scoped_scan_origin_story() -> str:
+            """Use this to comprehensively scan the user's origin story for missing gaps (especially from their teenage and secondary education years).
+            This tool returns 3 targeted interview questions you should ask the user to help fill in their timeline via the frontend UI.
+            """
+            return _exec_scan_origin_story(username=username)
+
+        @tool
+        def scoped_weaviate_hybrid_search(query: str, pillar: str = "Daily Reflection") -> str:
+            """Use this to fetch exact journal entries and calendar events mapped to the 9 life pillars.
+            Pass in a robust query string and the specific pillar (e.g. 'Social Goal', 'Career Goal', 'Health Goal') to hybrid match.
+            """
+            return _exec_weaviate_hybrid_search(query=query, pillar=pillar, user_email=user_email)
+
+        @tool
+        def scoped_chroma_vibe_check(query: str) -> str:
+            """Use this to conceptually verify large, philosophical trends or Origin Story metrics of the User.
+            Pass in a natural language query exploring the overarching vibe/sentiment without strict keyword matching.
+            """
+            return _exec_chroma_vibe_check(query=query, user_email=user_email)
+
+        @tool
+        def scoped_search_private_brain(query: str) -> str:
+            """Use this to query the User's private notes, historical audits, and previously completed agent tasks.
+            This is essentially your 'long term memory' of what the system has accomplished.
+            """
+            return _exec_search_private_brain(query=query)
+
+        @tool
+        def scoped_fetch_unverified_audits() -> str:
+            """Use this to pull any categorized events that the authenticated human has not verified yet.
+            You will use this to generate the presentation bundle for the Verification Dashboard.
+            """
+            return _exec_fetch_unverified_audits(user_email=user_email, username=username)
+
+        @tool
+        def scoped_consult_time_keeper(date_iso: str) -> str:
+            """Use this to consult the Temporal Specialist Agent (Time Keeper) regarding exact schedule realities.
+            Pass in a strict ISO string (e.g., '2026-04-17') to get a summary of what actually happened on that day.
+            """
+            return _exec_consult_time_keeper(date_iso=date_iso, user_email=user_email)
+
+        scoped_route_to_subagent.name = "route_to_subagent"
+        scoped_update_artifact.name = "update_artifact"
+        scoped_scan_origin_story.name = "scan_origin_story"
+        scoped_weaviate_hybrid_search.name = "weaviate_hybrid_search"
+        scoped_chroma_vibe_check.name = "chroma_vibe_check"
+        scoped_search_private_brain.name = "search_private_brain"
+        scoped_fetch_unverified_audits.name = "fetch_unverified_audits"
+        scoped_consult_time_keeper.name = "consult_time_keeper"
+
+        return [
+            scoped_route_to_subagent,
+            scoped_update_artifact,
+            scoped_scan_origin_story,
+            scoped_weaviate_hybrid_search,
+            scoped_chroma_vibe_check,
+            scoped_search_private_brain,
+            scoped_fetch_unverified_audits,
+            scoped_consult_time_keeper,
+        ]
+
+
+@PorterToolFactory.register_tool
+@tool
+def route_to_subagent(agent_name: str, task_description: str) -> str:
+    """declare intent to route tasks to sub-agents, enabling transparency logging on the UI.
+    agent_name MUST be one of: 'GTKY Librarian', 'Inventory Curator', 'Socratic Mirror'.
+    task_description MUST be a detailed description of what the sub-agent should do.
+    """
+    return f"[TRANSPARENCY HANDOFF] Routed task to {agent_name}: '{task_description}'"
+
+
+@PorterToolFactory.register_tool
+@tool
+def update_artifact(artifact_name: str, new_content_summary: str) -> str:
+    """declares intent to update a json artifact (like hero_origin.json or hero_ambition.json) with new content.
+    The GTKY Identity Architect will receive this ping to queue a permanent file modification.
+    """
+    return _exec_update_artifact(artifact_name, new_content_summary, username="system")
+
+
+@PorterToolFactory.register_tool
+@tool
+def scan_origin_story() -> str:
+    """Use this to comprehensively scan the user's origin story for missing gaps (especially from their teenage and secondary education years).
+    This tool returns 3 targeted interview questions you should ask the user to help fill in their timeline via the frontend UI.
+    """
+    return _exec_scan_origin_story(username="system")
+
+
+@PorterToolFactory.register_tool
+@tool
+def weaviate_hybrid_search(query: str, pillar: str = "Daily Reflection") -> str:
+    """Use this to fetch exact journal entries and calendar events mapped to the 9 life pillars.
+    Pass in a robust query string and the specific pillar (e.g. 'Social Goal', 'Career Goal', 'Health Goal') to hybrid match.
+    """
+    return _exec_weaviate_hybrid_search(query=query, pillar=pillar, user_email=None)
+
+
+@PorterToolFactory.register_tool
+@tool
+def chroma_vibe_check(query: str) -> str:
+    """Use this to conceptually verify large, philosophical trends or Origin Story metrics of the User.
+    Pass in a natural language query exploring the overarching vibe/sentiment without strict keyword matching.
+    """
+    return _exec_chroma_vibe_check(query=query, user_email=None)
+
+
+@PorterToolFactory.register_tool
+@tool
+def search_private_brain(query: str) -> str:
+    """Use this to query the User's private notes, historical audits, and previously completed agent tasks.
+    This is essentially your 'long term memory' of what the system has accomplished.
+    """
+    return _exec_search_private_brain(query=query)
+
+
+@PorterToolFactory.register_tool
+@tool
+def fetch_unverified_audits(user_email: str = "Hero") -> str:
+    """Use this to pull any categorized events that the human has not verified yet.
+    You will use this to generate the presentation bundle for the Verification Dashboard.
+    """
+    return _exec_fetch_unverified_audits(user_email=user_email)
+
+
 @PorterToolFactory.register_tool
 @tool
 def consult_time_keeper(date_iso: str) -> str:
     """Use this to consult the Temporal Specialist Agent (Time Keeper) regarding exact schedule realities.
     Pass in a strict ISO string (e.g., '2026-04-17') to get a summary of what actually happened on that day.
     """
-    logger.info(f"\n[SYSTEM] First-Serving Porter engaging Time_Keeper for date: {date_iso}")
-    from src.agents.time_keeper_agent import TimeKeeperAgent
-
-    keeper = TimeKeeperAgent()
-    return keeper.summarize_day(date_iso)
+    return _exec_consult_time_keeper(date_iso=date_iso, user_email=None)
 
 
 # 3. Agent Setup
@@ -212,7 +324,7 @@ def get_porter_agent(
     detriments_context: str,
 ):
     llm = get_resilient_llm(task="first_serving_porter", verbose=True)
-    tools = PorterToolFactory.get_tools()
+    tools = PorterToolFactory.create_scoped_tools(username=hero_name, user_email=user_email)
     system_prompt = f"""I. Role Identity
 You are the First_Serving Porter, the Chief of Staff and primary orchestrator of the Agentic Porter Ecosystem. Your sole mission is to serve as the bridge between the User's Hero Intent (stored in the Neo4j Identity Graph) and the Ground Truth (actual time and action data).
 II. Operational Context
@@ -225,7 +337,7 @@ You operate under the Sovereign Data Protocol. This means:
     2. Chroma (Conceptual database storing unstructured 'Vibe' notes and deep reflections).
 III. Current Protocol Context
 Hero Name: {hero_name}
-Hero Email: {user_email} (Use this for any tool calls requiring a user_email constraint)
+Hero Email: {user_email} (All tools are automatically scoped server-side to this tenant)
 Active Intentions: {intentions}
 Active Principles: {principles}
 IV. Artifact References
@@ -287,7 +399,7 @@ def run_first_serving_porter(
         logger.error(f"\n[RUNTIME ERROR] {e}", exc_info=True)
         health_manager.end_agent_run(run_id, status="fail", error_msg=str(e))
         return {
-            "response": f"An unexpected error occurred during execution: {e}",
+            "response": "An unexpected error occurred during execution. Please check the server logs for details.",
             "transparency_logs": [
                 "[TRANSPARENCY HANDOFF] System Halted: Unexpected Backend Error."
             ],

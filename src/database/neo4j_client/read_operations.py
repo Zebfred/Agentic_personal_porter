@@ -157,13 +157,17 @@ def _get_state_correlations_tx(tx, username: str):
     return [dict(record) for record in result]
 
 
-def get_full_graph_topology(limit: int = 500) -> dict:
+def get_full_graph_topology(
+    limit: int = 500, username: str | None = None, user_email: str | None = None
+) -> dict:
     """
     Retrieves a simplified version of the graph topology suitable for
     visualization libraries like vis-network.
 
     Args:
         limit: Maximum number of nodes to return to prevent browser crash
+        username: Optional tenant username to scope the subgraph
+        user_email: Optional tenant email to scope the subgraph
 
     Returns:
         Dictionary with 'nodes' and 'edges' lists.
@@ -175,32 +179,51 @@ def get_full_graph_topology(limit: int = 500) -> dict:
     # Run a unified query that finds nodes and their relationships
     # We use elementId() because Neo4j 5 integer IDs exceed JavaScript's MAX_SAFE_INTEGER
     # causing catastrophic ID collision when parsed by the frontend.
-    query = """
-    MATCH (n)
-    OPTIONAL MATCH (n)-[r]->(m)
-    WITH n, r, m
-    LIMIT $limit
-    RETURN elementId(n) AS src_id, labels(n)[0] AS src_label, properties(n) AS src_props,
-           elementId(r) AS rel_id, type(r) AS rel_type,
-           elementId(m) AS tgt_id, labels(m)[0] AS tgt_label, properties(m) AS tgt_props
-    """
+    if username is not None or user_email is not None:
+        query = """
+        MATCH (h:Hero)
+        WHERE ($username IS NOT NULL AND (h.hero = $username OR h.id = $username))
+           OR ($user_email IS NOT NULL AND (h.user_email = $user_email OR h.email = $user_email))
+        OPTIONAL MATCH (h)-[*0..3]-(n)
+        WITH DISTINCT n
+        WHERE n IS NOT NULL
+        OPTIONAL MATCH (n)-[r]->(m)
+        WITH n, r, m
+        LIMIT $limit
+        RETURN elementId(n) AS src_id, labels(n)[0] AS src_label, properties(n) AS src_props,
+               elementId(r) AS rel_id, type(r) AS rel_type,
+               elementId(m) AS tgt_id, labels(m)[0] AS tgt_label, properties(m) AS tgt_props
+        """
+        params = {"limit": limit, "username": username, "user_email": user_email}
+    else:
+        query = """
+        MATCH (n)
+        OPTIONAL MATCH (n)-[r]->(m)
+        WITH n, r, m
+        LIMIT $limit
+        RETURN elementId(n) AS src_id, labels(n)[0] AS src_label, properties(n) AS src_props,
+               elementId(r) AS rel_id, type(r) AS rel_type,
+               elementId(m) AS tgt_id, labels(m)[0] AS tgt_label, properties(m) AS tgt_props
+        """
+        params = {"limit": limit}
 
     with driver.session() as session:
-        result = session.execute_read(lambda tx: list(tx.run(query, limit=limit)))
+        result = session.execute_read(lambda tx: list(tx.run(query, **params)))
 
         # Track inserted to avoid duplicates
         node_tracker = set()
 
         for record in result:
             src_id = record["src_id"]
-            if src_id not in node_tracker:
+            if src_id is not None and src_id not in node_tracker:
+                src_props = record["src_props"] or {}
                 nodes.append(
                     {
                         "id": src_id,
                         "label": record["src_label"] or "Node",
-                        "title": record["src_props"].get("name")
-                        or record["src_props"].get("activity")
-                        or record["src_props"].get("description")
+                        "title": src_props.get("name")
+                        or src_props.get("activity")
+                        or src_props.get("description")
                         or record["src_label"],
                         "group": record["src_label"],
                     }
@@ -209,20 +232,21 @@ def get_full_graph_topology(limit: int = 500) -> dict:
 
             tgt_id = record["tgt_id"]
             if tgt_id is not None and tgt_id not in node_tracker:
+                tgt_props = record["tgt_props"] or {}
                 nodes.append(
                     {
                         "id": tgt_id,
                         "label": record["tgt_label"] or "Node",
-                        "title": record["tgt_props"].get("name")
-                        or record["tgt_props"].get("activity")
-                        or record["tgt_props"].get("description")
+                        "title": tgt_props.get("name")
+                        or tgt_props.get("activity")
+                        or tgt_props.get("description")
                         or record["tgt_label"],
                         "group": record["tgt_label"],
                     }
                 )
                 node_tracker.add(tgt_id)
 
-            if record["rel_id"] is not None:
+            if record["rel_id"] is not None and src_id is not None and tgt_id is not None:
                 edges.append(
                     {
                         "id": record["rel_id"],

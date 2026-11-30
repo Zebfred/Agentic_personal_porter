@@ -18,9 +18,12 @@ class TimeKeeperAgent:
         self.db = MongoConnectionManager.get_db()
         self.ts_col = self.db[MongoConfig.RAW_TIMESERIES_COLLECTION]
 
-    def get_events_in_range(self, start_date_iso: str, end_date_iso: str) -> List[Dict]:
+    def get_events_in_range(
+        self, start_date_iso: str, end_date_iso: str, user_email: str | None = None
+    ) -> List[Dict]:
         """
-        Query the rolling historical timeseries block within a specific window.
+        Query the rolling historical timeseries block within a specific window,
+        scoped by tenant user_email when provided.
         """
         from dateutil import parser
 
@@ -31,8 +34,12 @@ class TimeKeeperAgent:
             logger.info(f"TimeKeeper Date Parsing Error: {e}")
             return []
 
+        match_clause: Dict = {"start_time": {"$gte": start_dt, "$lte": end_dt}}
+        if user_email:
+            match_clause["$or"] = [{"metadata.user_email": user_email}, {"user_email": user_email}]
+
         pipeline = [
-            {"$match": {"start_time": {"$gte": start_dt, "$lte": end_dt}}},
+            {"$match": match_clause},
             {"$sort": {"start_time": 1}},
             {"$limit": 50},
         ]
@@ -44,7 +51,7 @@ class TimeKeeperAgent:
                 r["_id"] = str(r["_id"])
         return records
 
-    def summarize_day(self, date_iso: str) -> str:
+    def summarize_day(self, date_iso: str, user_email: str | None = None) -> str:
         """
         Retrieves a high-level summary of a specific day to feed the Porter.
         """
@@ -54,14 +61,17 @@ class TimeKeeperAgent:
 
         health_manager = AgentHeartbeatManager()
         run_id = health_manager.start_agent_run(
-            "time_keeper_agent", {"action": "summarize_day", "date_iso": date_iso}
+            "time_keeper_agent",
+            {"action": "summarize_day", "date_iso": date_iso, "user_email": user_email},
         )
 
         try:
             start_dt = parser.parse(date_iso).replace(hour=0, minute=0, second=0)
             end_dt = start_dt + timedelta(days=1)
 
-            events = self.get_events_in_range(start_dt.isoformat(), end_dt.isoformat())
+            events = self.get_events_in_range(
+                start_dt.isoformat(), end_dt.isoformat(), user_email=user_email
+            )
             if not events:
                 health_manager.end_agent_run(
                     run_id, status="success", result_summary="No events found."
@@ -77,5 +87,6 @@ class TimeKeeperAgent:
             )
             return f"TimeKeeper Summary for {date_iso}:\n" + "\n".join(summaries)
         except Exception as e:
+            logger.error("TimeKeeper failed summarizing %s: %s", date_iso, e, exc_info=True)
             health_manager.end_agent_run(run_id, status="fail", error_msg=str(e))
-            return f"TimeKeeper Error: {e}"
+            return "TimeKeeper encountered an internal error."

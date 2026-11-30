@@ -144,9 +144,11 @@ def get_calendar_events():
         try:
             events = fetch_calendar_events_for_date(date_str, tenant.user_email)
         except FileNotFoundError as e:
-            return jsonify({"error": f"Google Calendar credentials not found: {e}"}), 500
+            logger.error("Google Calendar credentials not found: %s", e, exc_info=True)
+            return jsonify({"error": "Google Calendar credentials not found"}), 500
         except Exception as e:
-            return jsonify({"error": f"Failed to fetch calendar events: {e}"}), 500
+            logger.error("Failed to fetch calendar events: %s", e, exc_info=True)
+            return jsonify({"error": "Failed to fetch calendar events"}), 500
 
         # Format events for front-end
         formatted_events = []
@@ -309,7 +311,10 @@ def handle_classification_queue():
         mongo = SovereignMongoStorage()
         if request.method == "GET":
             status_filter = request.args.get("status", "pending_classification")
-            limit = int(request.args.get("limit", 50))
+            try:
+                limit = max(1, min(100, int(request.args.get("limit", 50))))
+            except ValueError:
+                return jsonify({"error": "limit must be an integer between 1 and 100"}), 400
             records = mongo.get_events_to_be_classified(
                 user_email=user_email, status=status_filter, limit=limit
             )
@@ -379,6 +384,25 @@ def user_sync_calendar():
         return jsonify({"error": "An internal server error occurred"}), 500
 
 
+def _build_calendar_service_for_tenant(user_email: str, user_role: str):
+    """Build a Google Calendar API service strictly scoped to the authenticated tenant."""
+    if user_email == "system_script@localhost" and user_role == "admin":
+        return get_calendar_service_instance()
+
+    from googleapiclient.discovery import build
+    from src.database.mongo_storage import SovereignMongoStorage
+    from src.integrations.google_calendar_authentication_helper import (
+        get_calendar_credentials_for_user,
+    )
+
+    mongo = SovereignMongoStorage()
+    user_doc = mongo.users_col.find_one({"email": user_email})
+    if not user_doc or not user_doc.get("google_refresh_token"):
+        return None
+    creds = get_calendar_credentials_for_user(user_doc["google_refresh_token"])
+    return build("calendar", "v3", credentials=creds, cache_discovery=False)
+
+
 @calendar_bp.route("/api/calendar/push_to_gcal", methods=["POST", "OPTIONS"])
 @require_api_key
 def push_to_gcal():
@@ -388,58 +412,77 @@ def push_to_gcal():
     if request.method == "OPTIONS":
         return "", 204
     try:
-        data = request.get_json()
-        if not data or "action" not in data or "gcal_id" not in data:
-            return jsonify({"error": "Missing required fields (action, gcal_id)"}), 400
+        tenant = resolve_request_tenant(request)
+        if not tenant:
+            return jsonify({"error": "User email context not found"}), 400
+
+        data = request.get_json(silent=True)
+        if (
+            not isinstance(data, dict)
+            or contains_null_bytes(data)
+            or "action" not in data
+            or "gcal_id" not in data
+            or not isinstance(data.get("gcal_id"), str)
+            or not data["gcal_id"].strip()
+        ):
+            return jsonify({"error": "Missing or invalid required fields (action, gcal_id)"}), 400
 
         action = data["action"]
-        gcal_id = data["gcal_id"]
+        gcal_id = data["gcal_id"].strip()
 
-        service = get_calendar_service_instance()
+        service = _build_calendar_service_for_tenant(tenant.user_email, tenant.user_role)
+        if service is None:
+            return (
+                jsonify({"error": "Google Calendar credentials not configured for this account"}),
+                403,
+            )
+
+        from src.database.mongo_storage import SovereignMongoStorage
+
+        mongo = SovereignMongoStorage()
+        tenant_filter = {
+            "gcal_id": gcal_id,
+            "$or": [
+                {"user_email": tenant.user_email},
+                {"user_id": {"$in": [tenant.user_email, tenant.username]}},
+            ],
+        }
 
         if action == "delete":
             try:
                 service.events().delete(calendarId="primary", eventId=gcal_id).execute()
-                logger.info(f"Successfully deleted GCal event: {gcal_id}")
+                logger.info("Successfully deleted GCal event %s for %s", gcal_id, tenant.username)
             except Exception as e:
                 # If it's already deleted on google or not found, just pass
-                logger.warning(f"GCal deletion skipped/failed for {gcal_id}: {e}")
+                logger.warning("GCal deletion skipped/failed for %s: %s", gcal_id, e)
 
-            # Delete from Mongo Native Collection
-            from src.database.mongo_storage import SovereignMongoStorage
-
-            mongo = SovereignMongoStorage()
-            mongo.raw_col.delete_one({"gcal_id": gcal_id})
-            mongo.formatted_col.delete_one({"gcal_id": gcal_id})
+            mongo.raw_col.delete_one(tenant_filter)
+            mongo.formatted_col.delete_one(tenant_filter)
 
             return jsonify(
                 {"status": "success", "message": "Event annihilated from Google Cloud and Mongo."}
             )
 
         elif action == "update":
-            # e.g., Title change or Time shift
             new_title = data.get("summary")
+            if new_title is not None and not isinstance(new_title, str):
+                return jsonify({"error": "summary must be a string"}), 400
             try:
                 event = service.events().get(calendarId="primary", eventId=gcal_id).execute()
                 if new_title:
                     event["summary"] = new_title
                 service.events().update(calendarId="primary", eventId=gcal_id, body=event).execute()
 
-                # Update Mongo Native Collection
-                from src.database.mongo_storage import SovereignMongoStorage
-
-                mongo = SovereignMongoStorage()
                 if new_title:
-                    mongo.raw_col.update_one({"gcal_id": gcal_id}, {"$set": {"summary": new_title}})
-                    mongo.formatted_col.update_one(
-                        {"gcal_id": gcal_id}, {"$set": {"summary": new_title}}
-                    )
+                    mongo.raw_col.update_one(tenant_filter, {"$set": {"summary": new_title}})
+                    mongo.formatted_col.update_one(tenant_filter, {"$set": {"summary": new_title}})
 
                 return jsonify(
                     {"status": "success", "message": "Event updated successfully on Google Cloud."}
                 )
             except Exception as e:
-                return jsonify({"error": f"Failed to update GCal Event: {e}"}), 500
+                logger.error("Failed to update GCal event %s: %s", gcal_id, e, exc_info=True)
+                return jsonify({"error": "Failed to update Google Calendar event"}), 500
 
         else:
             return jsonify({"error": f"Unsupported action: {action}"}), 400

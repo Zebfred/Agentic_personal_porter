@@ -2,6 +2,7 @@ from src.utils.logging_config import setup_logger
 
 logger = setup_logger(__name__)
 import os
+import re
 from pymongo import MongoClient, UpdateOne  # noqa: F401
 from datetime import datetime, timezone, timedelta
 
@@ -303,8 +304,9 @@ class SovereignMongoStorage:
             doc = {}
 
         # Fetch reflections for this month to determine which days have summaries generated
+        safe_month = re.escape(year_month)
         reflections_cursor = self.reflections_col.find(
-            {"day": {"$regex": f"^{year_month}-"}, "user_id": user_id}, {"day": 1, "_id": 0}
+            {"day": {"$regex": f"^{safe_month}-"}, "user_id": user_id}, {"day": 1, "_id": 0}
         )
         doc["reflections"] = [r["day"] for r in reflections_cursor]
 
@@ -315,7 +317,8 @@ class SovereignMongoStorage:
         Retrieves all nested month objects for a given year, including their reflections.
         year format: 'YYYY'
         """
-        pattern = f"^{year}-"
+        safe_year = re.escape(year)
+        pattern = f"^{safe_year}-"
         cursor = self.journal_col.find(
             {"month_id": {"$regex": pattern}, "user_id": user_id}, {"_id": 0}
         )
@@ -323,7 +326,7 @@ class SovereignMongoStorage:
 
         # Fetch all reflections for this year to determine which days have summaries generated
         reflections_cursor = self.reflections_col.find(
-            {"day": {"$regex": f"^{year}-"}, "user_id": user_id}, {"day": 1, "_id": 0}
+            {"day": {"$regex": f"^{safe_year}-"}, "user_id": user_id}, {"day": 1, "_id": 0}
         )
         reflections = [r["day"] for r in reflections_cursor]
 
