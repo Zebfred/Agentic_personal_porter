@@ -18,20 +18,26 @@ class GTKYLibrarian(GTKYBaseClassifier):
         super().__init__()
         self.driver = get_driver()
 
-    def hard_reset_identity_graph(self):
+    def hard_reset_identity_graph(self, username: str):
         """
-        Wipes existing identity nodes for a clean start.
-        CAUTION: This specifically targets Epoch, Quest, and Intent nodes.
+        Wipes existing identity nodes strictly for the specified tenant username.
         """
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError("username is required for scoped identity graph reset")
         with self.driver.session() as session:
             session.run(
-                "MATCH (n) WHERE n:Epoch OR n:Quest OR n:Intent OR n:Principle DETACH DELETE n"
+                """
+                MATCH (h:Hero {hero: $username})-[:LIVED_THROUGH|GUIDED_BY|ASPIRES_TO|HAS_QUEST]->(n)
+                OPTIONAL MATCH (n)-[:CONTAINS]->(x:Experience)
+                DETACH DELETE x, n
+                """,
+                username=username,
             )
-        logger.info("♻️ Identity Graph nodes wiped for fresh ingestion.")
+        logger.info("♻️ Identity Graph nodes wiped for tenant '%s'.", username)
 
     def ingest_hero_origin(self, username: str):
         """Maps hero_origin to (Hero)-[:LIVED_THROUGH]->(Epoch) structure."""
-        data = self._load_artifact("hero_origin")
+        data = self._load_artifact("hero_origin", username=username)
         if not data:
             return
 
@@ -62,7 +68,7 @@ class GTKYLibrarian(GTKYBaseClassifier):
 
     def ingest_hero_intent(self, username: str):
         """Maps hero_ambition principles and goals as graph anchors."""
-        data = self._load_artifact("hero_ambition")
+        data = self._load_artifact("hero_ambition", username=username)
         if not data:
             return
 
@@ -115,7 +121,7 @@ class GTKYLibrarian(GTKYBaseClassifier):
     def run_full_sync(self, username: str):
         """The primary workflow for the Friday deadline."""
         logger.info("🚀 Librarian starting Identity Synchronization...")
-        self.hard_reset_identity_graph()
+        self.hard_reset_identity_graph(username)
         self.ingest_hero_origin(username)
         self.ingest_hero_intent(username)
         logger.info(
@@ -125,5 +131,5 @@ class GTKYLibrarian(GTKYBaseClassifier):
 
 if __name__ == "__main__":
     librarian = GTKYLibrarian()
-    hero = os.environ.get("HERO_NAME", "Hero")
+    hero = os.environ.get("PORTER_DEFAULT_USERNAME", "Hero")
     librarian.run_full_sync(hero)

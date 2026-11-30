@@ -218,8 +218,13 @@ def test_us1_jira_sync_endpoint_and_neo4j_merge(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("JIRA_API_TOKEN", "secret-token")
     monkeypatch.setenv("JIRA_PROJECT_KEY", "PORTER")
 
-    token = jwt.encode(
+    user_token = jwt.encode(
         {"email": "hero@example.com", "role": "user", "account_type": "hero"},
+        "dummy_test_jwt_secret_key",
+        algorithm="HS256",
+    )
+    token = jwt.encode(
+        {"email": "hero@example.com", "role": "admin", "account_type": "hero"},
         "dummy_test_jwt_secret_key",
         algorithm="HS256",
     )
@@ -243,6 +248,13 @@ def test_us1_jira_sync_endpoint_and_neo4j_merge(monkeypatch: pytest.MonkeyPatch)
         mock_from_env.return_value = mock_client
 
         test_client = app.test_client()
+        resp_forbidden = test_client.post(
+            "/api/integrations/jira/sync",
+            json={"project_key": "PORTER", "max_results": 25},
+            headers={"Authorization": f"Bearer {user_token}"},
+        )
+        assert resp_forbidden.status_code == 403
+
         resp = test_client.post(
             "/api/integrations/jira/sync",
             json={"project_key": "PORTER", "max_results": 25},

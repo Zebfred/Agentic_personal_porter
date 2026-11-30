@@ -36,6 +36,7 @@ class WeaviateExperimentalClient:
                         {"name": "text", "dataType": ["text"]},
                         {"name": "pillar", "dataType": ["string"]},
                         {"name": "correlation_id", "dataType": ["string"]},
+                        {"name": "user_email", "dataType": ["string"]},
                     ],
                 }
             ]
@@ -71,6 +72,7 @@ class WeaviateExperimentalClient:
                             "text": mem["text"],
                             "pillar": mem["pillar"],
                             "correlation_id": mem.get("correlation_id", ""),
+                            "user_email": mem.get("user_email", ""),
                         },
                         class_name="MemoryObj",
                         vector=mem["embedding"],
@@ -79,15 +81,33 @@ class WeaviateExperimentalClient:
         logger.info("Mock: Inserted batch to Weaviate.")
         return False
 
-    def search_by_pillar(self, query_vector: list[float], pillar_name: str, limit: int = 5):
+    def search_by_pillar(
+        self,
+        query_vector: list[float],
+        pillar_name: str,
+        limit: int = 5,
+        user_email: str | None = None,
+    ):
         if not hasattr(self, "client"):
             logger.info(f"Mock Weaviate search by pillar: {pillar_name}")
             return []
 
+        where_filter: dict
+        if user_email:
+            where_filter = {
+                "operator": "And",
+                "operands": [
+                    {"path": ["pillar"], "operator": "Equal", "valueString": pillar_name},
+                    {"path": ["user_email"], "operator": "Equal", "valueString": user_email},
+                ],
+            }
+        else:
+            where_filter = {"path": ["pillar"], "operator": "Equal", "valueString": pillar_name}
+
         result = (
-            self.client.query.get("MemoryObj", ["text", "pillar", "correlation_id"])
+            self.client.query.get("MemoryObj", ["text", "pillar", "correlation_id", "user_email"])
             .with_near_vector({"vector": query_vector})
-            .with_where({"path": ["pillar"], "operator": "Equal", "valueString": pillar_name})
+            .with_where(where_filter)
             .with_limit(limit)
             .do()
         )

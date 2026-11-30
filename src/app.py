@@ -18,10 +18,10 @@ from src.utils.path_utils import load_env_vars
 load_env_vars()
 
 # --- Critical security checks ---
-PORTER_API_KEY = os.environ.get("PORTER_API_KEY")
+PORTER_API_KEY = os.environ.get("PORTER_ADMIN_KEY") or os.environ.get("PORTER_API_KEY")
 if not PORTER_API_KEY:
     raise ValueError(
-        "CRITICAL SECURITY ERROR: PORTER_API_KEY environment variable is missing. "
+        "CRITICAL SECURITY ERROR: PORTER_ADMIN_KEY (or PORTER_API_KEY) environment variable is missing. "
         "It must be set in .auth/.env for secure authentication."
     )
 

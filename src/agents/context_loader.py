@@ -11,8 +11,8 @@ def get_context(username="Hero"):
     hero_context = engine.get_hero_snapshot(username=username)
     engine.close()
 
-    # Load the JSON Artifacts
-    architect = GTKYIdentityArchitect()
+    # Load the JSON Artifacts scoped to the authenticated username
+    architect = GTKYIdentityArchitect(username=username)
     hero_context["ambition"] = architect.get_ambition()
     hero_context["detriments"] = architect.get_detriments()
 

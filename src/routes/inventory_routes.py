@@ -10,13 +10,10 @@ from flask import Blueprint, request, jsonify
 
 from src.routes.auth_middleware import require_api_key
 from src.database.mongo_storage import SovereignMongoStorage
-from src.utils.path_utils import get_project_root
+from src.services.tenant_context import contains_null_bytes, resolve_request_tenant
 
 inventory_bp = Blueprint("inventory", __name__)
 logger = logging.getLogger("APP_ROUTER")
-
-# Project root for filesystem artifact fallback
-project_root = get_project_root()
 
 
 @inventory_bp.route("/graph_data", methods=["GET"])
@@ -28,8 +25,22 @@ def get_graph_data():
     try:
         from src.database.neo4j_client.read_operations import get_full_graph_topology
 
-        limit = request.args.get("limit", default=500, type=int)
-        graph_data = get_full_graph_topology(limit=limit)
+        tenant = resolve_request_tenant(request)
+        if not tenant:
+            return jsonify({"error": "User email context not found"}), 400
+
+        raw_limit = request.args.get("limit", "500")
+        try:
+            limit = max(1, min(1000, int(raw_limit)))
+        except ValueError:
+            return jsonify({"error": "limit must be an integer between 1 and 1000"}), 400
+
+        if tenant.user_role == "admin":
+            graph_data = get_full_graph_topology(limit=limit)
+        else:
+            graph_data = get_full_graph_topology(
+                limit=limit, username=tenant.username, user_email=tenant.user_email
+            )
         return jsonify(graph_data)
     except Exception as e:
         logger.error(f"Error fetching graph data: {e}", exc_info=True)
@@ -44,17 +55,13 @@ def get_inventory():
     """
     try:
         from src.database.neo4j_client import get_all_detours
-        from src.database.mongo_storage import SovereignMongoStorage
 
-        user_email = getattr(request, "user_email", "Hero")
-        if user_email != "Hero":
-            mongo_storage = SovereignMongoStorage()
-            user_doc = mongo_storage.get_user_by_email(user_email)
-            username = user_doc.get("username", "Hero") if user_doc else "Hero"
-        else:
-            username = "Hero"
+        mongo_storage = SovereignMongoStorage()
+        tenant = resolve_request_tenant(request, mongo_storage=mongo_storage)
+        if not tenant:
+            return jsonify({"error": "User email context not found"}), 400
 
-        detours = get_all_detours(username=username)
+        detours = get_all_detours(username=tenant.username)
 
         response_data = {
             "valuable_detours": detours,
@@ -81,10 +88,11 @@ def scan_artifacts():
         from src.agents.gtky_identity_architect import GTKYIdentityArchitect
 
         mongo_storage = SovereignMongoStorage()
-        user_doc = mongo_storage.get_user_by_email(request.user_email)
-        username = user_doc.get("username", "system") if user_doc else "system"
+        tenant = resolve_request_tenant(request, mongo_storage=mongo_storage)
+        if not tenant:
+            return jsonify({"error": "User email context not found"}), 400
 
-        architect = GTKYIdentityArchitect(username=username)
+        architect = GTKYIdentityArchitect(username=tenant.username)
         report = architect.scan_missing_artifacts()
         return jsonify(report.model_dump(mode="json")), 200
     except Exception as e:
@@ -110,16 +118,13 @@ def manage_artifact(artifact_name):
     if artifact_name not in allowed_artifacts:
         return jsonify({"error": "Invalid artifact name"}), 400
 
-    if artifact_name in ["hero_detriments.json", "category_mapping.json"]:
-        artifact_path = project_root / ".auth" / artifact_name
-    else:
-        artifact_path = project_root / "data" / "hero_artifacts" / artifact_name
-
     if request.method == "GET":
         try:
             mongo_storage = SovereignMongoStorage()
-            user_doc = mongo_storage.get_user_by_email(request.user_email)
-            username = user_doc.get("username", "unknown") if user_doc else "unknown"
+            tenant = resolve_request_tenant(request, mongo_storage=mongo_storage)
+            if not tenant:
+                return jsonify({"error": "User email context not found"}), 400
+            username = tenant.username
 
             data = mongo_storage.get_hero_artifact(artifact_name, username)
 
@@ -154,13 +159,15 @@ def manage_artifact(artifact_name):
 
     elif request.method == "POST":
         try:
-            data = request.get_json()
-            if not data:
-                return jsonify({"error": "No JSON data provided"}), 400
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or not data or contains_null_bytes(data):
+                return jsonify({"error": "Invalid JSON data provided"}), 400
 
             mongo_storage = SovereignMongoStorage()
-            user_doc = mongo_storage.get_user_by_email(request.user_email)
-            username = user_doc.get("username", "unknown") if user_doc else "unknown"
+            tenant = resolve_request_tenant(request, mongo_storage=mongo_storage)
+            if not tenant:
+                return jsonify({"error": "User email context not found"}), 400
+            username = tenant.username
 
             # Update Mongo as Source of Truth
             mongo_storage.save_hero_artifact(artifact_name, data, username)

@@ -135,7 +135,13 @@ class SovereignCalendarSync:
                 }
 
                 # Upsert into MongoDB based on GCal Unique ID and user_email
-                raw_ops.append(UpdateOne({"gcal_id": event_id}, {"$set": payload}, upsert=True))
+                raw_ops.append(
+                    UpdateOne(
+                        {"gcal_id": event_id, "user_email": user_email},
+                        {"$set": payload},
+                        upsert=True,
+                    )
+                )
 
                 # 2. Native Time-Series Dual-Write
                 ts_events_batch.append(event)
