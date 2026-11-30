@@ -1,8 +1,10 @@
-import pytest
+import os 
 from unittest.mock import patch
-from src.app import app
-import os
 
+import pytest
+
+from src.app import app
+from src.services.tenant_context import TenantContext
 
 @pytest.fixture
 def client():
@@ -11,14 +13,14 @@ def client():
         yield client
 
 
-@patch("src.routes.chat_routes.SovereignMongoStorage")
+@patch("src.routes.chat_routes.resolve_request_tenant")
 @patch("src.routes.chat_routes.run_first_serving_porter")
-def test_porter_chat_route(mock_run_porter, mock_mongo, client):
+def test_porter_chat_route(mock_run_porter, mock_resolve_tenant, client):
     # Mock the Mongo storage call to get user info
-    mock_mongo.return_value.get_user_by_email.return_value = {
-        "username": "Hero",
-        "email": "system_script@localhost",
-    }
+    mock_resolve_tenant.return_value = TenantContext(
+        user_email="system_script@localhost",
+        username="Hero",
+    )
 
     # Mock the return value of the agent
     mock_run_porter.return_value = {
