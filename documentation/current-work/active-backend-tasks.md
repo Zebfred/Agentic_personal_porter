@@ -8,6 +8,14 @@ This document tracks immediate, high-priority tasks for the Python backend infra
 > - **Data Reset**: Before testing agents, you must run `python helper_scripts/wipe_all_databases.py` to drop the old global Neo4j and MongoDB state and begin with a clean multi-tenant slate.
 > - **Saga Tracking**: Journal routes now natively inject `saga_status` (`RECEIVED`, `GRAPH_INJECTED`, `FAILED`). Agents must update this status to `LLM_PROCESSING` during execution.
 
+## Priority: North Star Accountability & Weekly Streak Engine (`004-north-star-accountability`)
+*Status: Full End-to-End Stack Implemented & Verified (`feat/004-north-star-accountability`, stacked on `feat/003-first-serving-hub-api` — Human browser verification pending).*
+
+- [x] **Spec-Kit Artifacts (`specs/004-north-star-accountability/`):** Authored `spec.md`, `plan.md`, `data-model.md`, `contracts/accountability-api.md`, and `tasks.md` extending the 20-Second Recon Loop and Neo4j Identity Graph with North Star Pillars, Grace/Vacation Mode, Restorative Life wins, and portable Markdown export.
+- [x] **Contract-First Pydantic v2 Schemas (`src/schemas/accountability_models.py`):** Implemented boundary models (`NorthStarPillar`, `PillarUpsertBatchRequest`, `ReconCheckInRequest`, `GraceWindowRequest`, `PillarStreakSummary`, `AccountabilityDashboardResponse`) and adversarial boundary unit tests (`tests/unit/test_accountability_models.py`).
+- [x] **Phase 2–3 Storage, Deterministic Streak Engine & Flask Blueprint (`T003`–`T007`):** Implemented `src/database/mongo_client/accountability_storage.py`, zero-LLM `src/services/accountability_service.py`, `src/routes/accountability_routes.py` (`/api/accountability/*` registered in `src/app.py`), and offline unit/route tests (`tests/unit/test_accountability_service.py`, `tests/unit/test_accountability_routes.py`).
+- [x] **Phase 4 Porter Hub 20-Second Recon UI (`T008`–`T009`):** Wired North Star Pillar chips, Grace Mode toggle, Life Harmony badge, and Markdown export into `frontend/index.html`, `frontend/js/accountability_widget.js`, and `frontend/js/user_hub.js` using semantic CSS tokens and WCAG ARIA labels.
+
 ## Priority: First-Serving Agent API & Hub Support
 *Status: Implemented & Verified in `003-first-serving-hub-api` (Human browser verification ready).*
 
@@ -42,7 +50,7 @@ This document tracks immediate, high-priority tasks for the Python backend infra
 
 - [ ] **Local Production Simulation:** Establish a rigorous local testing environment (using the Dockerized Gunicorn setup) to replicate and isolate the exact server connection failures occurring on the cloud production instance.
 - [x] **Resolve Neo4j/Cloud Networking:** Fix the `Cannot resolve address 402abe07.databases.neo4j.io:7687` connection failure or dynamic environment variable mounting issues causing the server to detach from the graph database in production. *(Optimized via singleton connection pooling and teardown context.)*
-- [ ] **API Endpoint Stress Testing:** Validate all heavily utilized endpoints (`/process_journal`, `/get_calendar_events`) for resilience against dropped connections or timeouts during large LLM inference runs.
+- [x] **API Endpoint Stress Testing (`T110`):** Added concurrent multi-tenant (`ThreadPoolExecutor`) and adversarial boundary stress tests for `/process_journal`, `/get_calendar_events`, `/api/chat/porter`, and `/api/admin/finops_traces` in `tests/unit/test_route_stress_and_threading.py`. *(Human verification pending.)*
 
 ## Secondary Priority: Twin-Track Data Ingestion (Mach 2)
 *Status: Architecture mapped, pipelines verified.*
@@ -55,12 +63,19 @@ This document tracks immediate, high-priority tasks for the Python backend infra
 - [ ] **Formatted Events Collection & Routing:** Fix the `formatted_calendar_events` collection logic (which is currently empty). This formatting pipeline is critical for pre-processing the raw GCal strings into structured, AI-ready JSON before it can be accurately routed and injected into the Neo4j Identity Graph.
 - [ ] **First-Serving Ingestion Queuing:** Implement rate-limiting or Redis/Celery queueing to safely buffer high-frequency event ingestion from the `first_serving_porter`.
 
-## Observability & State Tracing (NEW)
-*Status: Required following first_serving_porter infinite loop crash.*
+## Observability & State Tracing (`T108` — Implemented & Verified)
+*Status: Completed on `feat/005-finops-trace-circuit-breaker` (Human verification pending).*
 
-- [ ] **first_serving_traces Collection:** Create a MongoDB collection. Every time the lead porter delegates a task, log the `trace_id`, `target_agent`, `prompt`, and `token_count`.
-- [ ] **first_serving_porter_happenings Collection:** Define this new logging collection and integrate it with the existing `agent_reflections` heuristic collection.
-- [ ] **Token Request Density Monitoring:** Provide local or distributed strategy to halt agents and prevent request explosions by monitoring token usage density per minute.
+- [x] **first_serving_traces Collection:** Registered `FIRST_SERVING_TRACES_COLLECTION` in `src/config.py` with tenant-scoped `user_email`, DESCENDING compound indexes, and explicit projections in `src/utils/monitoring.py`.
+- [x] **first_serving_porter_happenings Collection:** Registered `FIRST_SERVING_HAPPENINGS_COLLECTION` with CID provenance tracking, `circuit_breaker_tripped` audit persistence, and `GET /api/admin/finops_traces` observability endpoint.
+- [x] **Token Request Density Monitoring:** Upgraded `TokenCircuitBreakerHandler` (`src/utils/token_circuit_breaker.py`) with 60s sliding-window `max_tokens_per_minute` + `max_requests_per_minute` caps and multi-provider token usage extraction (`llm_output`, `usage_metadata`, char fallback).
+
+## Multi-Tenant `username` Context Threading & Stress Hardening (`T109` + `T110` — Implemented & Verified)
+*Status: Completed on `feat/006-tenant-threading-and-stress-tests` (Human verification pending).*
+
+- [x] **Shared Tenant Context Resolver (`src/services/tenant_context.py`):** Added `TenantContext`, `resolve_request_tenant()`, `resolve_tenant_username()`, `sanitize_tenant_username()`, and recursive `contains_null_bytes()` guard so authenticated JWT / API-key identity resolves deterministically without cross-tenant `"Hero"` collapse or body-spoofing.
+- [x] **Route & Agent Threading (`src/routes/auth_middleware.py`, `journal_routes.py`, `chat_routes.py`, `admin_routes.py`, `calendar_routes.py`, `src/agents/audit_inspector.py`, `src/database/mongo_client/agent_health.py`, `src/utils/monitoring.py`):** Threaded resolved tenant `username` through journal reflections, chat turns, FinOps trace snapshots, admin impersonation tokens, and `AuditInspector` heartbeats/bulk writes.
+- [x] **Concurrent & Adversarial Route Stress Suite (`tests/unit/test_route_stress_and_threading.py`):** Verified zero cross-tenant leakage under `ThreadPoolExecutor` bursts across `/process_journal` and `/get_calendar_events`, hostile boundary rejection (NUL bytes, oversized strings, malformed JSON, invalid types, injection strings), and `AuditInspector` tenant `username` scoping.
 
 ## Tertiary Priority: Agent Socratic Upgrades & Backups (Mach 2)
 *Status: Completed upgrades & backup scripts scripts.*

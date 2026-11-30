@@ -361,7 +361,7 @@ def run_porter_reflection(
     except Exception as e:
         logger.error(f"\n[RUNTIME ERROR] {e}", exc_info=True)
         health_manager.end_agent_run(run_id, status="fail", error_msg=str(e))
-        return f"ERROR: Unexpected Backend Error during Categorization: {e}"
+        return "ERROR: Unexpected backend error during categorization."
 
 
 if __name__ == "__main__":
